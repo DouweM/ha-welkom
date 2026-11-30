@@ -846,7 +846,7 @@ class WelkomTracker(CoordinatorEntity[WelkomCoordinator], RestoreEntity, Tracker
 
         attr["whereabouts"] = whereabouts(
             source=self._source,
-            state=self.state,
+            state=None if (state := self.state) is None else str(state),
             quiet_home=self._quiet_home,
             roaming=bool(
                 self._source == "welkom"
