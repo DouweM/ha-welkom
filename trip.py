@@ -231,6 +231,15 @@ class Trip:
     """How far out the trip got, in meters. A destination can be nearer than
     the turning point on the way back."""
 
+    furthest_from_main_home: float = 0.0
+    """How far from the main home (`zone.home`) the trip got, in meters,
+    whichever home it left from. `furthest` is measured from the trip's own
+    home, a travel router's included, because the stops and the turn are found
+    against it; this is the household's "out of town" test (beyond 20 km in
+    Home Assistant), which is always about the house: a week in Oaxaca with the
+    router at the hotel is out of town, not a local trip from the hotel.
+    Kept by the coordinator, which knows the main home; `follow` leaves it."""
+
     turn_place: str | None = None
     turn_radius: float | None = None
     turn_distance: float = 0.0
@@ -852,6 +861,7 @@ def trip_as_dict(trip: Trip) -> dict[str, Any]:
             for stay in trip.stays
         ],
         "furthest": trip.furthest,
+        "furthest_from_main_home": trip.furthest_from_main_home,
         "turn_place": trip.turn_place,
         "turn_radius": trip.turn_radius,
         "turn_distance": trip.turn_distance,
@@ -929,6 +939,11 @@ def trip_from_dict(data: Mapping[str, Any] | None) -> Trip | None:
                 for stay in data.get("stays", ())
             ),
             furthest=data.get("furthest", 0.0),
+            # Absent before 0.38: those were measured from the main home
+            # unless they left from a router, so `furthest` is the best guess.
+            furthest_from_main_home=data.get(
+                "furthest_from_main_home", data.get("furthest", 0.0)
+            ),
             turn_place=data.get("turn_place"),
             turn_radius=data.get("turn_radius"),
             turn_distance=data.get("turn_distance", 0.0),

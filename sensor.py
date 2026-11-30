@@ -619,6 +619,9 @@ class WelkomTripSensor(
                     # journey's shape, and the card written as they walk back
                     # in has to know which kind of trip it is summarising.
                     "furthest": round(over.furthest),
+                    # The out-of-town test, measured from the house whatever
+                    # home the trip left from (`Trip.furthest_from_main_home`).
+                    "furthest_from_main_home": round(over.furthest_from_main_home),
                     **_itinerary(
                         over, left_from, self.coordinator.home_places(left_from)
                     ),
@@ -641,6 +644,7 @@ class WelkomTripSensor(
             "longitude": trip.longitude,
             "distance": round(trip.distance_from(home)),
             "furthest": round(trip.furthest),
+            "furthest_from_main_home": round(trip.furthest_from_main_home),
             "turn": trip.turn_place if trip.turn_place not in home_places else None,
             # Whether the phone has been quiet long enough that none of this is
             # current any more.

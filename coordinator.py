@@ -914,6 +914,14 @@ class WelkomCoordinator(DataUpdateCoordinator[WelkomData]):
                     > TRIP_AWAY_FLOOR
                 ):
                     after = replace(after, left_at=min(left, after.left_at))
+        if after is not None and (main := self.home_circle) is not None:
+            # Out of town is about the house, whichever home the trip is
+            # measured from (`Trip.furthest_from_main_home`).
+            from_main = distance(
+                fix.latitude, fix.longitude, main.latitude, main.longitude
+            )
+            if from_main > after.furthest_from_main_home:
+                after = replace(after, furthest_from_main_home=from_main)
         if after is not None:
             self._trips[person_id] = after
         if after != before:

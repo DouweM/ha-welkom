@@ -13,6 +13,7 @@ sketch of it.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 import importlib.util
 import json
@@ -521,6 +522,24 @@ check(
     "what was written is really JSON",
     json.loads(json.dumps(written)) == written,
     True,
+)
+
+far = dataclasses.replace(chapu, furthest_from_main_home=412_000.0)
+check(
+    "the distance from the main home round-trips",
+    trip_mod.trip_from_dict(trip_mod.trip_as_dict(far)).furthest_from_main_home,
+    412_000.0,
+)
+check(
+    "...and a trip from before 0.38 falls back to `furthest`",
+    trip_mod.trip_from_dict(
+        {
+            k: v
+            for k, v in trip_mod.trip_as_dict(far).items()
+            if k != "furthest_from_main_home"
+        }
+    ).furthest_from_main_home,
+    far.furthest,
 )
 
 check("nothing to read is nothing", trip_mod.trip_from_dict(None), None)

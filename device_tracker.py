@@ -69,6 +69,7 @@ from .location import (
     fix_too_old_for_home,
     placement_holds,
     placement_lingers,
+    whereabouts,
 )
 from .models import Home, Person
 from .places import (
@@ -842,6 +843,18 @@ class WelkomTracker(CoordinatorEntity[WelkomCoordinator], RestoreEntity, Tracker
             if room := data.room:
                 attr["room_id"] = room.id
                 attr["room"] = room.display_name
+
+        attr["whereabouts"] = whereabouts(
+            source=self._source,
+            state=self.state,
+            quiet_home=self._quiet_home,
+            roaming=bool(
+                self._source == "welkom"
+                and data
+                and self.coordinator.is_roaming(data.home.id)
+            ),
+            follows_phone=self._gps_entity_id is not None,
+        )
 
         return attr
 

@@ -322,4 +322,42 @@ check(
 check("nothing configured", resolve({}, "belem", None), None)
 check("blank attr is nothing", resolve({}, "belem", "  "), None)
 
+# --- whereabouts: one word per tracker update ----------------------------------
+W = location.whereabouts
+base = {"quiet_home": False, "roaming": False, "follows_phone": True}
+check("welkom has them", W(source="welkom", state="Hall", **base), "home")
+check(
+    "welkom on the travel router",
+    W(source="welkom", state="AwaySys", **{**base, "roaming": True}),
+    "roaming",
+)
+check(
+    "phone inside the home zone, no room yet",
+    W(source="gps", state="home", **base),
+    "home_by_phone",
+)
+check("phone at a zone", W(source="gps", state="School", **base), "out")
+check("phone in the city zone", W(source="gps", state="CDMX", **base), "out")
+check("phone in open ground", W(source="gps", state="not_home", **base), "out")
+check(
+    "silent, last word the house",
+    W(source=None, state="not_home", **{**base, "quiet_home": True}),
+    "quiet",
+)
+check(
+    "nobody speaks: never a departure",
+    W(source=None, state="not_home", **base),
+    "unknown",
+)
+check(
+    "no phone followed, welkom doesn't see them",
+    W(source=None, state="not_home", **{**base, "follows_phone": False}),
+    "away",
+)
+check(
+    "no phone followed, welkom sees them",
+    W(source="welkom", state="Kitchen", **{**base, "follows_phone": False}),
+    "home",
+)
+
 print("all location checks passed")

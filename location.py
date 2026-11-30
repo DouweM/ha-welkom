@@ -242,3 +242,46 @@ def placement_lingers(
     if since > max_hold:
         return False
     return fix_in_circle(fix, home)
+
+
+def whereabouts(
+    *,
+    source: str | None,
+    state: str | None,
+    quiet_home: bool,
+    roaming: bool,
+    follows_phone: bool,
+) -> str:
+    """The one-word answer to "where is this person", from what the tracker decided.
+
+    Published as the tracker's `whereabouts` attribute so that Home Assistant
+    asks one question instead of re-deriving it from `source`, the state and
+    `quiet_home` in every template (the same test was pasted into some seventy
+    places, with drift). Computed in the same update as the state, so nothing
+    reads a derived sensor one update behind.
+
+    - ``home``     welkom has them at a home that stays put (today only the
+      main one), a held room included.
+    - ``roaming``  welkom has them on a travel router.
+    - ``home_by_phone`` the phone puts them inside the home zone and welkom
+      doesn't see them: home, without a room. Usually the minute or two
+      walking in, but also a phone in the house off the WiFi (half an hour on
+      2026-11-01) or a silent one just after a restart, before `quiet_home`
+      can say so. Not an arrival: never trigger on it as one.
+    - ``out``      the phone puts them anywhere else.
+    - ``quiet``    `quiet_home`: last word was the house, silent since. Shown as
+      away, but it also describes a phone silent in the house.
+    - ``away``     somebody with no phone followed, whom welkom doesn't see.
+    - ``unknown``  a phone is followed but neither it nor welkom says anything:
+      at startup, or the phone entity unavailable. Never a departure.
+
+    Flying is not decided here: Home Assistant knows the flights and overlays
+    it.
+    """
+    if source == "welkom":
+        return "roaming" if roaming else "home"
+    if source == "gps":
+        return "home_by_phone" if state == "home" else "out"
+    if quiet_home:
+        return "quiet"
+    return "unknown" if follows_phone else "away"
