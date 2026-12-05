@@ -13,23 +13,22 @@ held in ``hass.data[DOMAIN]["auth"]`` and mutated in place so remapping takes
 effect without a restart.
 
 Getting the request (and thus welkom's headers) to an auth provider requires
-replacing HA's ``LoginFlowIndexView`` so it puts the request in the flow
-context — HA's own view (Apache-2.0) does not. That view and the provider
-injection follow the approach proven by BeryJu/hass-auth-header, reimplemented
-here against HA's own APIs.
+replacing HA's ``LoginFlowIndexView`` with a subclass that puts the request in
+a context variable around HA's own ``post`` — the flow context HA builds has no
+room for it. The provider injection follows the approach proven by
+BeryJu/hass-auth-header, reimplemented here against HA's own APIs.
 """
 
 from __future__ import annotations
 
 from collections import OrderedDict
-from http import HTTPStatus
+from contextvars import ContextVar
 from ipaddress import ip_address
 import logging
 import os.path
 from typing import Any, cast
 
 from aiohttp.web import Request, Response
-import voluptuous as vol
 
 from homeassistant.auth.models import Credentials, UserMeta
 from homeassistant.auth.providers import (
@@ -44,13 +43,10 @@ from homeassistant.auth.providers.trusted_networks import (
     IPAddress,
 )
 from homeassistant.components import frontend
-from homeassistant.components.auth import DOMAIN as AUTH_DOMAIN, indieauth
+from homeassistant.components.auth import DOMAIN as AUTH_DOMAIN
 from homeassistant.components.auth.login_flow import LoginFlowIndexView
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.components.http.ban import log_invalid_auth
-from homeassistant.components.http.data_validator import RequestDataValidator
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import UnknownHandler, UnknownStep
 
 from .const import (
     AUTH_SCRIPT_URL,
@@ -160,13 +156,14 @@ class WelkomAuthProvider(AuthProvider):
 
     async def async_login_flow(self, context: dict[str, Any] | None) -> LoginFlow:
         """Return a login flow pre-resolved to the mapped user (if any)."""
-        assert context is not None
-        request = cast("Request | None", context.get("request"))
+        request = _LOGIN_REQUEST.get()
         user_id = self._resolve_user_id(request)
         return WelkomLoginFlow(
             self,
             user_id,
-            cast("IPAddress", context.get("conn_ip_address")),
+            # The direct peer, before HA swaps in X-Forwarded-For: what
+            # `async_validate_access` checks against the trusted proxies.
+            ip_address(_get_actual_ip(request)) if request is not None else None,
             bool(self.config.get(CONF_ALLOW_BYPASS_LOGIN, True)),
         )
 
@@ -218,7 +215,7 @@ class WelkomLoginFlow(LoginFlow):
         self,
         auth_provider: WelkomAuthProvider,
         user_id: str | None,
-        ip_address: IPAddress,
+        ip_address: IPAddress | None,
         allow_bypass_login: bool,
     ) -> None:
         """Initialise with the already-resolved HA user id (or None)."""
@@ -243,6 +240,8 @@ class WelkomLoginFlow(LoginFlow):
 
         provider = cast("WelkomAuthProvider", self._auth_provider)
         try:
+            if self._ip_address is None:
+                raise InvalidAuthError("No request to check the peer of")
             provider.async_validate_access(self._ip_address)
         except InvalidAuthError as exc:
             _LOGGER.debug("Invalid auth: %s", exc)
@@ -271,58 +270,35 @@ def _get_actual_ip(request: Request) -> str:
     return cast("str", peername)
 
 
-class RequestLoginFlowIndexView(LoginFlowIndexView):
-    """HA's login-flow init view, extended to put the request in the context.
+_LOGIN_REQUEST: ContextVar[Request | None] = ContextVar(
+    "welkom_login_request", default=None
+)
+"""The request behind the login flow being created, for `async_login_flow`.
 
-    Adapted from Home Assistant core's ``LoginFlowIndexView`` (Apache-2.0); the
-    only additions are ``request`` and ``conn_ip_address`` in the flow context,
-    which auth providers otherwise cannot see.
+Home Assistant's flow manager builds the provider's flow inside the view's own
+task, so a context variable set around the view reaches it; the flow context
+itself is built by core and has no room for the request."""
+
+
+class RequestLoginFlowIndexView(LoginFlowIndexView):
+    """HA's login-flow init view, letting auth providers see the request.
+
+    Everything else is Home Assistant's own ``post``: its validation, PKCE
+    (``code_challenge``, since 2026.11) and whatever it accepts next. This
+    used to be a copy of core's ``post`` with the request added to the flow
+    context; the copy fell behind when 2026.11 added PKCE and rejected every
+    login from a Home Assistant app that sends a ``code_challenge`` ("not a
+    valid option at 'code_challenge'"), first seen with Gaby's new iPhone on
+    2026-12-04.
     """
 
-    @RequestDataValidator(
-        vol.Schema(
-            {
-                vol.Required("client_id"): str,
-                vol.Required("handler"): vol.Any(str, list),
-                vol.Required("redirect_uri"): str,
-                vol.Optional("type", default="authorize"): str,
-            }
-        )
-    )
-    @log_invalid_auth
-    async def post(self, request: Request, data: dict[str, Any]) -> Response:
-        """Create a new login flow, carrying the request into the context."""
-        client_id: str = data["client_id"]
-        redirect_uri: str = data["redirect_uri"]
-
-        if not indieauth.verify_client_id(client_id):
-            return self.json_message("Invalid client id", HTTPStatus.BAD_REQUEST)
-
-        handler: tuple[str, ...] | str
-        if isinstance(data["handler"], list):
-            handler = tuple(data["handler"])
-        else:
-            handler = data["handler"]
-
+    async def post(self, request: Request) -> Response:  # type: ignore[override]
+        """Create a new login flow, with the request in reach of the provider."""
+        token = _LOGIN_REQUEST.set(request)
         try:
-            result = await self._flow_mgr.async_init(
-                handler,  # type: ignore[arg-type]
-                context={
-                    "request": request,
-                    "ip_address": ip_address(request.remote),  # type: ignore[arg-type]
-                    "conn_ip_address": ip_address(_get_actual_ip(request)),
-                    "credential_only": data.get("type") == "link_user",
-                    "redirect_uri": redirect_uri,
-                },
-            )
-        except UnknownHandler:
-            return self.json_message("Invalid handler specified", HTTPStatus.NOT_FOUND)
-        except UnknownStep:
-            return self.json_message(
-                "Handler does not support init", HTTPStatus.BAD_REQUEST
-            )
-
-        return await self._async_flow_result_to_response(request, client_id, result)
+            return await super().post(request)  # type: ignore[call-arg]
+        finally:
+            _LOGIN_REQUEST.reset(token)
 
 
 @callback
