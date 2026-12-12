@@ -94,7 +94,7 @@ async def main() -> None:
         else:
             check("a refusal raises", False, True)
     finally:
-        await client.session.close()
+        await client.close()
         await runner.cleanup()
 
     print("all sighting checks passed")

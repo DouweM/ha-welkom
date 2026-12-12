@@ -66,6 +66,12 @@ class WelkomClient(BaseModel):
 
         return self._session
 
+    async def close(self) -> None:
+        """Close the session, which nothing else will: it is this client's own,
+        not Home Assistant's shared one."""
+        if self._session is not None:
+            await self._session.close()
+
     async def request(self, url: str) -> list[dict[str, Any]] | dict[str, Any]:
         response = await self.session.get(url)
         return await response.json()
