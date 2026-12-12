@@ -193,6 +193,9 @@ async def async_setup_entry(
         url=config_entry.data[CONF_URL],
         home_id=config_entry.data.get(CONF_HOME_ID),
     )
+    # On unload, and on a setup that fails: every retry and every options
+    # change makes a new client, and each left its session open behind it.
+    config_entry.async_on_unload(client.close)
 
     coordinator = WelkomCoordinator(hass, config_entry, client)
     config_entry.runtime_data = coordinator
