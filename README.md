@@ -274,3 +274,34 @@ trusts those headers from a configured `http.trusted_proxies` address, so the
 reverse proxy (and only it) can assert identity — a request that reaches Home
 Assistant directly falls through to normal login. Mapping changes take effect
 immediately; toggling the feature *off* fully takes effect on the next restart.
+
+## Bridge: a shared instance, checked by the main one
+
+A second Home Assistant shared with guests and staff lets every account act on
+whatever it reaches, and the main instance can't tell who did. With the bridge,
+a dashboard button sends its action to the main instance with who asked, and
+the main instance checks it against **grants** in welkom.yml
+(`attrs.homeassistant.grants` on a role or person) before doing anything:
+
+```yaml
+grants:
+- see: [camera.nursery]
+  do: {input_boolean.white_noise: [turn_on, turn_off, toggle]}
+  where: home                 # only from a network listed as home
+  when: perimeter_disarmed    # only while the perimeter alarm is disarmed
+- like: nurse                 # also every grant of the role `nurse`
+```
+
+A person entry can add `sign_in: password`: their own grants then apply only to
+their own account, signed in with its password. A button on the shared instance
+uses `tap_action: {action: fire-dom-event, welkom_act: {entity_id, service}}`
+with the main instance's entity id. The *Bridge* options step sets both sides;
+everything refuses until set, and locks, covers and alarm panels stay refused
+unless *Allow entrances* is on. Each tap is sent once with an id the main
+instance accepts once; a lost answer shows "not sure it happened".
+
+What it does **not** protect against: the main instance believes what the
+shared instance says about who asked, so whoever controls the shared instance
+can claim any person. And while the shared instance holds a main-instance
+account that can act on its own (a mirror of entities, say), that account is
+the boundary: make it read-only before relying on the bridge.

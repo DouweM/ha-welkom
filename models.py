@@ -114,6 +114,14 @@ class Person(BaseModel):
             alone cannot -- `driver`, `trash`. Free-form; the household's
             automations decide what each one means."""
 
+            grants: Any = None
+            """What this person may see and do through a shared instance. Raw,
+            read by `grants.parse`, so a typo costs that entry only."""
+
+            sign_in: Any = None
+            """How this person's own account must have signed in for their own
+            grants to apply (`password`). Any other value matches nothing."""
+
             @field_validator("handles", mode="before")
             @classmethod
             def _handles(cls, value: Any) -> Any:
@@ -158,6 +166,14 @@ class Role(BaseModel):
 
     class Attrs(BaseModel):
         mdi_icon: str | None = None
+
+        class HomeAssistant(BaseModel):
+            """Hints for this integration, set on the role in welkom.yml."""
+
+            grants: Any = None
+            """What holders may see and do through a shared instance."""
+
+        homeassistant: HomeAssistant = HomeAssistant()
 
     attrs: Attrs = Attrs()
 

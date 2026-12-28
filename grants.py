@@ -1,0 +1,353 @@
+"""Grants: what a person or role may see and do through a shared instance.
+
+A household can run a second, shared Home Assistant (a guest dashboard) next
+to its own. Grants say what each welkom role and person may see there and which
+actions it may send over to the main instance. They live in welkom.yml under
+``attrs.homeassistant.grants`` on a role or a person::
+
+    grants:
+    - see: [camera.nursery]
+      do:
+        input_boolean.white_noise: [turn_on, turn_off, toggle]
+      where: home                 # only from one of the home's own networks
+      when: perimeter_disarmed    # only while the perimeter alarm is disarmed
+    - like: nurse                 # also every grant of the role `nurse`
+
+This module reads them and decides. It is kept free of Home Assistant imports,
+like ``const.py``, so ``tests/check_grants.py`` can load it by path.
+
+Everything fails closed: an entry that isn't exactly the schema grants nothing,
+a condition that can't be checked is not met, and anything not granted is
+refused.
+
+What this does not protect against: the main instance believes what the shared
+instance tells it about who asked, so whoever controls the shared instance can
+claim any person. And while the shared instance also holds a main-instance
+account that may act on its own (a mirror of entities, say), that account is
+the real boundary, not this.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from ipaddress import IPv4Network, IPv6Network, ip_address
+from typing import Any
+
+KEYS = frozenset({"see", "do", "where", "when", "like"})
+WHERE = frozenset({"home"})
+WHEN = frozenset({"perimeter_disarmed"})
+SIGN_INS = frozenset({"password", "welkom"})
+
+ENTRANCE_DOMAINS = frozenset({"lock", "cover", "alarm_control_panel"})
+"""Domains whose actions open, close or arm the house. The bridge refuses them
+unless its entrances option is on, whatever a grant says."""
+
+LIKE_DEPTH = 3
+"""How many `like` hops are followed; deeper chains (and cycles) grant nothing
+more."""
+
+SERVICE_FIELDS: Mapping[tuple[str, str], Mapping[str, tuple[int, int]]] = {
+    ("light", "turn_on"): {"brightness_pct": (0, 100)},
+}
+"""Service data passed on besides `entity_id`, per (domain, service), as
+whole numbers within bounds. Everything else in a request is dropped."""
+
+# The forward-auth headers welkom stamps on every request it judged; the reverse
+# proxy replaces any a client sent. Spelled as in const.WELKOM_FIELD_HEADERS.
+PERSON_HEADER = "X-Welcome-Person-Id"
+ROLE_HEADER = "X-Welcome-Role-Id"
+NETWORK_HEADER = "X-Welcome-Network-Id"
+
+
+@dataclass(frozen=True)
+class Grant:
+    """One grants entry."""
+
+    see: frozenset[str] = frozenset()
+    do: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    where: str | None = None
+    when: str | None = None
+    like: str | None = None
+
+
+def _strings(value: Any) -> frozenset[str] | None:
+    if not isinstance(value, list):
+        return None
+    items: list[Any] = list(value)
+    if not all(isinstance(item, str) and item for item in items):
+        return None
+    return frozenset(items)
+
+
+def is_entity_id(value: Any) -> bool:
+    """Whether `value` looks like `domain.object_id`."""
+    return isinstance(value, str) and value.count(".") == 1 and all(value.split("."))
+
+
+def parse_one(raw: Any) -> Grant | None:
+    """A grant from one entry, or None if it isn't exactly the schema."""
+    if not isinstance(raw, dict):
+        return None
+    item: dict[str, Any] = dict(raw)
+    if not set(item) <= KEYS:
+        return None
+    where, when, like = item.get("where"), item.get("when"), item.get("like")
+    if where is not None and where not in WHERE:
+        return None
+    if when is not None and when not in WHEN:
+        return None
+    if like is not None and not (isinstance(like, str) and like):
+        return None
+    see = _strings(item.get("see", []))
+    if see is None or not all(is_entity_id(entity_id) for entity_id in see):
+        return None
+    raw_do = item.get("do", {})
+    if not isinstance(raw_do, dict):
+        return None
+    do: dict[str, frozenset[str]] = {}
+    for entity_id, raw_services in dict(raw_do).items():
+        services = _strings(raw_services)
+        if not is_entity_id(entity_id) or services is None:
+            return None
+        do[entity_id] = services
+    return Grant(see=see, do=do, where=where, when=when, like=like)
+
+
+def parse(raw: Any) -> list[Grant]:
+    """The grants in a welkom attr. Bad entries are dropped: they grant nothing,
+    and never something else."""
+    if not isinstance(raw, list):
+        return []
+    entries: list[Any] = list(raw)
+    return [grant for grant in map(parse_one, entries) if grant is not None]
+
+
+def expand(
+    grants: Iterable[Grant], role_grants: Mapping[str, Sequence[Grant]]
+) -> list[Grant]:
+    """The grants plus those their `like` entries point at, to LIKE_DEPTH."""
+    out: list[Grant] = []
+    seen: set[str] = set()
+    frontier = list(grants)
+    for _ in range(LIKE_DEPTH + 1):
+        following: list[Grant] = []
+        for grant in frontier:
+            out.append(grant)
+            if grant.like and grant.like not in seen:
+                seen.add(grant.like)
+                following.extend(role_grants.get(grant.like, ()))
+        frontier = following
+        if not frontier:
+            break
+    return out
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who asks for an action, as the shared instance tells it."""
+
+    role: str | None
+    """welkom's role for this very request, capped by the network it came from."""
+    network: str | None
+    """welkom's network id for this very request."""
+    person: str | None
+    """The welkom person: the signed-in account's own, or else the one welkom
+    named for this request (a shared role account has no person)."""
+    person_from_account: bool
+    """Whether `person` comes from the account rather than from a device."""
+    signed_in_by: str | None
+    """How that session signed in: "password", "welkom", or None (no
+    credential, e.g. a long-lived token)."""
+
+
+def is_trusted_peer(
+    peer: str | None, proxies: Iterable[IPv4Network | IPv6Network]
+) -> bool:
+    """Whether the direct peer is one of the trusted proxies."""
+    if not peer:
+        return False
+    try:
+        address = ip_address(peer)
+    except ValueError:
+        return False
+    return any(address in network for network in proxies)
+
+
+def actor_from_request(
+    headers: Mapping[str, str],
+    trusted_peer: bool,
+    account_person: str | None,
+    signed_in_by: str | None,
+) -> Actor | None:
+    """The actor behind a request to the shared instance, or None when its
+    welkom headers can't be believed (it didn't come through the proxy)."""
+    if not trusted_peer:
+        return None
+
+    def header(name: str) -> str | None:
+        return (headers.get(name) or "").strip() or None
+
+    return Actor(
+        role=header(ROLE_HEADER),
+        network=header(NETWORK_HEADER),
+        person=account_person or header(PERSON_HEADER),
+        person_from_account=account_person is not None,
+        signed_in_by=signed_in_by if signed_in_by in SIGN_INS else None,
+    )
+
+
+@dataclass(frozen=True)
+class World:
+    """What the main instance knows when it decides."""
+
+    role_order: Sequence[str]
+    """welkom's roles, least to most privileged."""
+    owner_role: str
+    """The first role that never acts through the bridge: it and every role
+    after it use the main instance directly."""
+    role_grants: Mapping[str, Sequence[Grant]]
+    person_grants: Mapping[str, Sequence[Grant]]
+    person_roles: Mapping[str, str | None]
+    """Every person welkom knows, with their assigned role."""
+    person_sign_in: Mapping[str, str] = field(default_factory=dict)
+    """People whose own grants need their own account, signed in this way."""
+    home_networks: frozenset[str] = frozenset()
+    """welkom network ids that are the house itself (never a travel router)."""
+    perimeter: str | None = None
+    """The perimeter alarm's state, or None when unknown or not configured."""
+    entrances: bool = False
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    reason: str
+
+
+def _refuse(reason: str) -> Decision:
+    return Decision(False, reason)
+
+
+def _rank(world: World, role: str | None) -> int | None:
+    if role is None:
+        return None
+    try:
+        return list(world.role_order).index(role)
+    except ValueError:
+        return None
+
+
+def decide(world: World, actor: Actor, entity_id: str, service: str) -> Decision:
+    """Whether the actor may call `service` on `entity_id`."""
+    if not is_entity_id(entity_id) or not service:
+        return _refuse("malformed request")
+    if entity_id.split(".")[0] in ENTRANCE_DOMAINS and not world.entrances:
+        return _refuse("entrances are not enabled on the bridge")
+    if actor.signed_in_by not in SIGN_INS:
+        return _refuse("no signed-in session")
+
+    owner = _rank(world, world.owner_role)
+    if owner is None:
+        return _refuse("the owner role is not one of welkom's roles")
+    if not actor.person:
+        return _refuse("welkom names no person")
+    if actor.person not in world.person_roles:
+        return _refuse("unknown person")
+    assigned = world.person_roles[actor.person]
+    assigned_rank = _rank(world, assigned)
+    if assigned_rank is None:
+        return _refuse("the person has no known role")
+    if assigned_rank >= owner:
+        return _refuse("this person acts on the main instance directly")
+    if actor.role != assigned:
+        return _refuse("the request's role isn't the person's own")
+
+    grants = expand(world.role_grants.get(assigned or "", ()), world.role_grants)
+    needs = world.person_sign_in.get(actor.person)
+    if needs is None or (actor.person_from_account and needs == actor.signed_in_by):
+        grants += expand(world.person_grants.get(actor.person, ()), world.role_grants)
+
+    reason = "not granted"
+    for grant in grants:
+        if service not in grant.do.get(entity_id, ()):
+            continue
+        if grant.where == "home" and (
+            actor.network is None or actor.network not in world.home_networks
+        ):
+            reason = "only from home"
+            continue
+        if grant.when == "perimeter_disarmed" and world.perimeter != "disarmed":
+            reason = "only while the perimeter is disarmed"
+            continue
+        return Decision(True, "granted")
+    return _refuse(reason)
+
+
+def service_data(entity_id: str, service: str, extra: Any) -> dict[str, Any]:
+    """The service data to call with: the entity, plus only the fields
+    SERVICE_FIELDS lists for this service, and only within their bounds."""
+    data: dict[str, Any] = {"entity_id": entity_id}
+    if not isinstance(extra, dict):
+        return data
+    given: dict[str, Any] = dict(extra)
+    allowed = SERVICE_FIELDS.get((entity_id.split(".")[0], service), {})
+    for key, (low, high) in allowed.items():
+        value = given.get(key)
+        if (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and low <= value <= high
+        ):
+            data[key] = value
+    return data
+
+
+class TapLedger:
+    """Each tap's id, accepted once: a button press is never done twice, so a
+    gate that toggles can't be toggled back by a repeated request."""
+
+    def __init__(self, keep: float = 3600.0, limit: int = 10_000) -> None:
+        self._keep = keep
+        self._limit = limit
+        self._seen: dict[str, float] = {}
+
+    def accept(self, tap: Any, now: float) -> bool:
+        """Whether this tap id is new (and now taken)."""
+        if not isinstance(tap, str) or not 8 <= len(tap) <= 64:
+            return False
+        cutoff = now - self._keep
+        for old in [key for key, at in self._seen.items() if at < cutoff]:
+            del self._seen[old]
+        if tap in self._seen:
+            return False
+        if len(self._seen) >= self._limit:
+            del self._seen[min(self._seen, key=self._seen.__getitem__)]
+        self._seen[tap] = now
+        return True
+
+
+def policy(grants: Iterable[Grant], domains: Iterable[str]) -> dict[str, Any]:
+    """A Home Assistant permission policy for an account on the shared instance.
+
+    Reads the entities of `domains` except cameras, cameras only where a grant
+    names them, and controls nothing: actions go through the bridge, where the
+    main instance checks them. Only grants, never a denial, so a domain that
+    appears later stays unreadable until the policy is rebuilt.
+    """
+    cameras = sorted(
+        entity_id
+        for grant in grants
+        for entity_id in grant.see
+        if entity_id.startswith("camera.")
+    )
+    return {
+        "entities": {
+            "domains": {
+                domain: {"read": True}
+                for domain in sorted(set(domains))
+                if domain != "camera"
+            },
+            "entity_ids": {entity_id: {"read": True} for entity_id in cameras},
+        }
+    }
