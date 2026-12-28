@@ -113,17 +113,19 @@ def parse_one(raw: Any) -> Grant | None:
     if not set(item) <= KEYS:
         return None
     where, when, like = item.get("where"), item.get("when"), item.get("like")
-    if where is not None and not (isinstance(where, str) and where in WHERE):
+    # A key that is there must hold a valid value: YAML turns an empty
+    # `sign_in:` into null, which must not drop what it asks for.
+    if "where" in item and not (isinstance(where, str) and where in WHERE):
         return None
-    if when is not None and not (isinstance(when, str) and when in WHEN):
+    if "when" in item and not (isinstance(when, str) and when in WHEN):
         return None
     # `like` stands alone: a condition next to it would be silently dropped.
-    if like is not None and not (
+    if "like" in item and not (
         isinstance(like, str) and like and set(item) == {"like"}
     ):
         return None
     sign_in = item.get("sign_in")
-    if sign_in is not None and not (
+    if "sign_in" in item and not (
         isinstance(sign_in, str) and sign_in in GRANT_SIGN_INS
     ):
         return None
@@ -506,3 +508,15 @@ async def handle(
         lambda done: record(what, done),
         seconds,
     )
+
+
+ROLES_TIMEOUT = 10.0
+"""Seconds welkom's roles may take on each poll. Past it the poll goes on
+with the last roles, so a hang never holds up who's home; the bridge refuses
+once they are older than DIRECTORY_MAX_AGE."""
+
+
+async def within[T](awaitable: Awaitable[T], seconds: float) -> T:
+    """The awaitable's result, or TimeoutError after `seconds`."""
+    async with asyncio.timeout(seconds):
+        return await awaitable

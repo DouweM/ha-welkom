@@ -196,6 +196,10 @@ async def checks(check: Any) -> None:
         ("sign_in a list", {"do": unlock, "sign_in": ["password"]}, False),
         ("where a list", {"where": ["home"]}, False),
         ("when a list", {"when": ["perimeter_disarmed"]}, False),
+        ("sign_in empty in YAML (null)", {"do": unlock, "sign_in": None}, False),
+        ("where empty in YAML (null)", {"do": unlock, "where": None}, False),
+        ("when empty in YAML (null)", {"do": unlock, "when": None}, False),
+        ("like empty in YAML (null)", {"like": None}, False),
     ]:
         check((grants.parse_one(raw) is not None) is ok, f"parse: {name}")
 
@@ -231,6 +235,23 @@ async def checks(check: Any) -> None:
     check(owner_of("r1") is None, "account: a role's account is nobody's own")
     check(owner_of("d1") is None, "account: the default account is nobody's own")
     check(owner_of(None) is None, "account: no user, nobody")
+
+    # D. A welkom that hangs on roles is cut off at the limit.
+    async def hang() -> None:
+        await asyncio.sleep(10)
+
+    try:
+        await grants.within(hang(), 0.05)
+        cut = False
+    except TimeoutError:
+        cut = True
+    check(cut, "roles: a hanging fetch is cut off")
+    check(grants.ROLES_TIMEOUT == 10.0, "roles: the limit is 10 seconds")
+
+    async def quick() -> str:
+        return "roles"
+
+    check(await grants.within(quick(), 1.0) == "roles", "roles: a quick fetch passes")
 
     # Extra data is dropped; the same tap twice is done once.
     rec = Recorder()

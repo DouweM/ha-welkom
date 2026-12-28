@@ -27,6 +27,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util, slugify
 
+from . import grants
 from .client import WelkomClient
 from .const import (
     GPS_MAX_AGE,
@@ -427,7 +428,7 @@ class WelkomCoordinator(DataUpdateCoordinator[WelkomData]):
         # Roles too, so a withdrawn grant is seen without a restart.
         fetched_people, fetched_roles = await asyncio.gather(
             self.client.fetch_people(),
-            self.client.fetch_roles(),
+            grants.within(self.client.fetch_roles(), grants.ROLES_TIMEOUT),
             return_exceptions=True,
         )
         if isinstance(fetched_people, BaseException):
