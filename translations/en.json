@@ -61,6 +61,30 @@
       "roles": {
         "title": "Roles → Home Assistant users",
         "description": "The shared account each welkom role is logged in as when the person isn't mapped. Leave on “use default” to use the default user."
+      },
+      "bridge": {
+        "title": "Bridge",
+        "description": "Actions from a shared Home Assistant, checked against welkom's grants. Every part refuses until set; see the README.",
+        "data": {
+          "bridge_users": "Bridge users",
+          "bridge_owner_role": "Owner role",
+          "bridge_home_networks": "Home networks",
+          "bridge_perimeter": "Perimeter alarm",
+          "bridge_entrances": "Allow entrances",
+          "bridge_apply_groups": "Apply grants as permission groups",
+          "bridge_target": "Main instance URL",
+          "bridge_token": "Main instance token"
+        },
+        "data_description": {
+          "bridge_users": "Main instance: the read-only users a shared instance calls the bridge as. Any other kind is refused.",
+          "bridge_owner_role": "Main instance: this welkom role and every role above it never act through the bridge.",
+          "bridge_home_networks": "Main instance: welkom network ids, comma-separated, for `where: home`. Only the house's own networks.",
+          "bridge_perimeter": "Main instance: the alarm panel `when: perimeter_disarmed` reads.",
+          "bridge_entrances": "Main instance: let grants reach locks, covers and alarm panels at all.",
+          "bridge_apply_groups": "Shared instance: give each bridged account a group from its grants.",
+          "bridge_target": "Shared instance: the main instance's base URL.",
+          "bridge_token": "Shared instance: a token of the main instance's bridge user. Blank keeps the stored one."
+        }
       }
     }
   }

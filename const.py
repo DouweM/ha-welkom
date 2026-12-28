@@ -321,3 +321,21 @@ GAZETTEER_SEED_VERSION = 1
 # megabytes-long file for each would be most of what the integration does. At
 # most this long after the first unwritten one, however many follow it.
 GAZETTEER_SAVE_DELAY = 60.0
+
+
+# --- Bridge: actions from a shared instance, checked here (bridge.py) -------
+BRIDGE_ACT_URL = "/api/welkom/act"
+BRIDGE_URL = "/api/welkom/bridge"
+BRIDGE_EVENT = f"{DOMAIN}_bridge_action"
+BRIDGE_SCRIPT_URL = f"/{DOMAIN}/welkom-act.js"
+BRIDGE_SCRIPT_VERSION = 1
+# The main instance: who may call the bridge, and what it checks against.
+CONF_BRIDGE_USERS = "bridge_users"  # HA user ids allowed to call the bridge
+CONF_BRIDGE_OWNER_ROLE = "bridge_owner_role"  # this role and above never bridge
+CONF_BRIDGE_HOME_NETWORKS = "bridge_home_networks"  # welkom network ids
+CONF_BRIDGE_PERIMETER = "bridge_perimeter"  # an alarm_control_panel entity id
+CONF_BRIDGE_ENTRANCES = "bridge_entrances"  # locks, covers, alarms at all
+# The shared instance: where actions go, and grants as permission groups.
+CONF_BRIDGE_TARGET = "bridge_target"  # the main instance's base URL
+CONF_BRIDGE_TOKEN = "bridge_token"  # a token of the main instance's bridge user
+CONF_BRIDGE_APPLY_GROUPS = "bridge_apply_groups"

@@ -17,12 +17,21 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_ID, CONF_URL
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 
 from .const import (
     CONF_ALLOW_BYPASS_LOGIN,
     CONF_AUTH_ENABLED,
+    CONF_BRIDGE_APPLY_GROUPS,
+    CONF_BRIDGE_ENTRANCES,
+    CONF_BRIDGE_HOME_NETWORKS,
+    CONF_BRIDGE_OWNER_ROLE,
+    CONF_BRIDGE_PERIMETER,
+    CONF_BRIDGE_TARGET,
+    CONF_BRIDGE_TOKEN,
+    CONF_BRIDGE_USERS,
     CONF_CREATE_ENTITIES,
     CONF_DEFAULT_USER,
     CONF_HOME_ID,
@@ -355,7 +364,7 @@ class WelkomOptionsFlow(OptionsFlow):
                 if label in self._role_keys and user_id
             }
             self._options[CONF_ROLE_USERS] = mapping
-            return self.async_create_entry(title="", data=self._options)
+            return await self.async_step_bridge()
 
         if not self._role_keys:
             # Same distinction as the people step: only clear when welkom
@@ -365,7 +374,7 @@ class WelkomOptionsFlow(OptionsFlow):
                     "Welkom roles are unavailable; keeping the existing role mapping"
                 )
             self._options[CONF_ROLE_USERS] = {} if known_roles is not None else current
-            return self.async_create_entry(title="", data=self._options)
+            return await self.async_step_bridge()
 
         options = {_UNMAPPED: "— use default —", **users}
         schema = vol.Schema(
@@ -377,3 +386,72 @@ class WelkomOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="roles", data_schema=schema)
+
+    async def async_step_bridge(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The bridge (bridge.py): every part refuses until set."""
+        users = await self._user_labels()
+        current = self.config_entry.options
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        roles = {
+            role.id: role.display_name
+            for role in getattr(coordinator, "roles", None) or []
+        }
+        if user_input is not None:
+            networks = str(user_input.get(CONF_BRIDGE_HOME_NETWORKS, ""))
+            self._options.update(
+                {
+                    CONF_BRIDGE_USERS: list(user_input.get(CONF_BRIDGE_USERS, [])),
+                    CONF_BRIDGE_OWNER_ROLE: user_input.get(CONF_BRIDGE_OWNER_ROLE, ""),
+                    CONF_BRIDGE_HOME_NETWORKS: [
+                        n.strip() for n in networks.split(",") if n.strip()
+                    ],
+                    CONF_BRIDGE_PERIMETER: user_input.get(CONF_BRIDGE_PERIMETER, ""),
+                    CONF_BRIDGE_ENTRANCES: user_input[CONF_BRIDGE_ENTRANCES],
+                    CONF_BRIDGE_APPLY_GROUPS: user_input[CONF_BRIDGE_APPLY_GROUPS],
+                    CONF_BRIDGE_TARGET: user_input.get(CONF_BRIDGE_TARGET, ""),
+                    # Blank keeps the stored token: the form never shows it.
+                    CONF_BRIDGE_TOKEN: user_input.get(CONF_BRIDGE_TOKEN)
+                    or current.get(CONF_BRIDGE_TOKEN, ""),
+                }
+            )
+            return self.async_create_entry(title="", data=self._options)
+        owner = current.get(CONF_BRIDGE_OWNER_ROLE, _UNMAPPED)
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_BRIDGE_USERS,
+                    default=[
+                        u for u in current.get(CONF_BRIDGE_USERS, []) if u in users
+                    ],
+                ): cv.multi_select(users),
+                vol.Optional(
+                    CONF_BRIDGE_OWNER_ROLE,
+                    default=owner if owner in roles else _UNMAPPED,
+                ): vol.In({_UNMAPPED: "none: the bridge refuses", **roles}),
+                vol.Optional(
+                    CONF_BRIDGE_HOME_NETWORKS,
+                    default=", ".join(current.get(CONF_BRIDGE_HOME_NETWORKS, [])),
+                ): str,
+                vol.Optional(
+                    CONF_BRIDGE_PERIMETER,
+                    description={
+                        "suggested_value": current.get(CONF_BRIDGE_PERIMETER) or None
+                    },
+                ): EntitySelector(EntitySelectorConfig(domain="alarm_control_panel")),
+                vol.Required(
+                    CONF_BRIDGE_ENTRANCES,
+                    default=current.get(CONF_BRIDGE_ENTRANCES, False),
+                ): bool,
+                vol.Required(
+                    CONF_BRIDGE_APPLY_GROUPS,
+                    default=current.get(CONF_BRIDGE_APPLY_GROUPS, False),
+                ): bool,
+                vol.Optional(
+                    CONF_BRIDGE_TARGET, default=current.get(CONF_BRIDGE_TARGET, "")
+                ): str,
+                vol.Optional(CONF_BRIDGE_TOKEN): str,
+            }
+        )
+        return self.async_show_form(step_id="bridge", data_schema=schema)

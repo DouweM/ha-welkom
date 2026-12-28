@@ -27,11 +27,13 @@ from .auth import (
     async_setup_welkom_auth,
     async_update_welkom_auth,
 )
+from .bridge import async_setup_bridge
 from .changes import follow_changes
 from .client import WelkomClient, WelkomRefused
 from .const import (
     CONF_ALLOW_BYPASS_LOGIN,
     CONF_AUTH_ENABLED,
+    CONF_BRIDGE_APPLY_GROUPS,
     CONF_CREATE_ENTITIES,
     CONF_DEFAULT_USER,
     CONF_HOME_ID,
@@ -53,6 +55,7 @@ from .const import (
 )
 from .coordinator import WelkomConfigEntry, WelkomCoordinator
 from .gazetteer_store import async_setup_gazetteer
+from .groups import async_apply_groups
 from .images import WelkomImageView
 from .ping import WelkomPingView
 
@@ -203,6 +206,11 @@ async def async_setup_entry(
     # instance still shows dashboards whose entity pictures (bridged from
     # another instance) and map overlays point at this same-origin proxy.
     await _async_setup_images(hass)
+
+    # Both bridge views refuse until their options are set; see bridge.py.
+    await async_setup_bridge(hass)
+    if config_entry.options.get(CONF_BRIDGE_APPLY_GROUPS):
+        await async_apply_groups(hass, coordinator, dict(config_entry.options))
 
     # Auth routing only needs the coordinator (for each person's assigned role);
     # the presence entities are optional (see CONF_CREATE_ENTITIES).
