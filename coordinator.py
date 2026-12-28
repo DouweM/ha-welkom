@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import logging
+from time import monotonic
 from typing import Any, cast
 
 import aiohttp
@@ -166,6 +167,9 @@ class WelkomCoordinator(DataUpdateCoordinator[WelkomData]):
     homes: dict[str, Home] | None = None
     people: dict[str, Person] | None = None
     roles: list[Role] | None = None
+    # When people and roles last both came back (monotonic): the bridge
+    # refuses on lists older than grants.DIRECTORY_MAX_AGE.
+    directory_at: float | None = None
 
     _home: Home | None = None
     _rooms: dict[str, Room] | None = None
@@ -251,6 +255,7 @@ class WelkomCoordinator(DataUpdateCoordinator[WelkomData]):
                 self.client.people,
                 self.client.roles,
             )
+            self.directory_at = monotonic()
             # Set self.home and self.rooms as well, no async necessary.
 
     @property
@@ -419,7 +424,22 @@ class WelkomCoordinator(DataUpdateCoordinator[WelkomData]):
         # Refresh the configured people so newly-added people are picked up
         # without a full integration reload. The platforms read
         # `coordinator.people` and add entities for any new ids.
-        self.people = await self.client.fetch_people()
+        # Roles too, so a withdrawn grant is seen without a restart.
+        fetched_people, fetched_roles = await asyncio.gather(
+            self.client.fetch_people(),
+            self.client.fetch_roles(),
+            return_exceptions=True,
+        )
+        if isinstance(fetched_people, BaseException):
+            raise fetched_people
+        self.people = fetched_people
+        if isinstance(fetched_roles, BaseException):
+            _LOGGER.warning(
+                "Welkom roles unavailable, keeping the last: %s", fetched_roles
+            )
+        else:
+            self.roles = fetched_roles
+            self.directory_at = monotonic()
 
         (conns, connections), suspended, _ = await asyncio.gather(
             self._fetch_homes(),

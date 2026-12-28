@@ -292,8 +292,11 @@ grants:
 - like: nurse                 # also every grant of the role `nurse`
 ```
 
-A person entry can add `sign_in: password`: their own grants then apply only to
-their own account, signed in with its password. A button on the shared instance
+A grant entry can add `sign_in: password`: it then applies only to the person's
+own account, signed in with its password; any other value, an empty one too,
+makes the entry grant nothing. `like` stands alone in its entry. The main
+instance's bridge user must be read-only: the action runs without a user, and
+welkom's people and roles more than five minutes old are refused. A button on the shared instance
 uses `tap_action: {action: fire-dom-event, welkom_act: {entity_id, service}}`
 with the main instance's entity id. The *Bridge* options step sets both sides;
 everything refuses until set, and locks, covers and alarm panels stay refused

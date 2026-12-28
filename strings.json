@@ -76,7 +76,7 @@
           "bridge_token": "Main instance token"
         },
         "data_description": {
-          "bridge_users": "Main instance: the users a shared instance calls the bridge as.",
+          "bridge_users": "Main instance: the read-only users a shared instance calls the bridge as. Any other kind is refused.",
           "bridge_owner_role": "Main instance: this welkom role and every role above it never act through the bridge.",
           "bridge_home_networks": "Main instance: welkom network ids, comma-separated, for `where: home`. Only the house's own networks.",
           "bridge_perimeter": "Main instance: the alarm panel `when: perimeter_disarmed` reads.",

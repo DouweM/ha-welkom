@@ -1,0 +1,265 @@
+"""Standalone checks for the bridge's own logic in grants.py: who may call it,
+whose account a request is, how fresh welkom's lists must be, and how an
+allowed action is done and recorded. Run with
+``uv run python tests/check_bridge.py``; grants.py is loaded by path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import pathlib
+import sys
+from typing import Any
+
+_PATH = pathlib.Path(__file__).resolve().parent.parent / "grants.py"
+_spec = importlib.util.spec_from_file_location("welkom_grants", _PATH)
+assert _spec and _spec.loader
+grants = importlib.util.module_from_spec(_spec)
+sys.modules["welkom_grants"] = grants
+_spec.loader.exec_module(grants)
+
+RO = grants.READ_ONLY_GROUP
+NOISE = "input_boolean.white_noise"
+DOOR = "lock.front_door"
+NURSE = [{"do": {NOISE: ["toggle"]}, "where": "home"}]
+HANDYMAN = [{"do": {DOOR: ["unlock"]}, "where": "home", "sign_in": "password"}]
+
+
+def world(**changes: Any) -> Any:
+    base: dict[str, Any] = {
+        "role_order": ["visitor", "nurse", "staff", "parent"],
+        "owner_role": "parent",
+        "role_grants": {"nurse": grants.parse(NURSE)},
+        "person_grants": {"handyman": grants.parse(HANDYMAN)},
+        "person_roles": {"nurse-1": "nurse", "handyman": "staff"},
+        "home_networks": frozenset({"house"}),
+        "perimeter": "disarmed",
+        "entrances": True,
+    }
+    base.update(changes)
+    return grants.World(**base)
+
+
+def actor(person: str, from_account: bool, signed_in_by: str) -> Any:
+    return grants.Actor(
+        role="staff",
+        network="house",
+        person=person,
+        person_from_account=from_account,
+        signed_in_by=signed_in_by,
+    )
+
+
+def body(**rest: Any) -> dict[str, Any]:
+    base = {
+        "tap": "tap-0001-aaaa",
+        "entity_id": NOISE,
+        "service": "toggle",
+        "role": "nurse",
+        "network": "house",
+        "person": "nurse-1",
+        "signed_in_by": "welkom",
+    }
+    base.update(rest)
+    return base
+
+
+class Recorder:
+    def __init__(self, delay: float = 0.0, error: Exception | None = None) -> None:
+        self.delay, self.error = delay, error
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.done: list[str] = []
+        self.records: list[Any] = []
+
+    async def call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        self.calls.append((domain, service, data))
+        await asyncio.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+        self.done.append(service)
+
+    def record(self, what: Any, decision: Any) -> None:
+        self.records.append(decision)
+
+
+def refusal(
+    user: Any = "b",
+    groups: Any = (RO,),
+    owner: bool = False,
+    admin: bool = False,
+    active: bool = True,
+) -> Any:
+    return grants.bridge_user_refusal(
+        user, ["b"], groups, is_owner=owner, is_admin=admin, is_active=active
+    )
+
+
+async def checks(check: Any) -> None:
+    def go(
+        rec: Recorder,
+        w: Any = ...,
+        b: Any = None,
+        taps: Any = None,
+        seconds: float = 1.0,
+    ) -> Any:
+        return grants.handle(
+            b or body(),
+            world() if w is ... else w,
+            taps or grants.TapLedger(),
+            0.0,
+            rec.call,
+            rec.record,
+            seconds,
+        )
+
+    # 1. Only a read-only bridge user may call the bridge.
+    check(refusal() is None, "bridge user: read-only is accepted")
+    check(refusal(groups=("system-users",)), "bridge user: a normal user is refused")
+    check(
+        refusal(groups=(RO, "system-admin")),
+        "bridge user: read-only plus more is refused",
+    )
+    check(refusal(admin=True), "bridge user: an admin is refused")
+    check(refusal(owner=True), "bridge user: the owner is refused")
+    check(refusal(active=False), "bridge user: an inactive user is refused")
+    check(refusal(user="x"), "bridge user: a user not listed is refused")
+    check(refusal(user=None), "bridge user: no user is refused")
+
+    # 2. The action finishes and is recorded when the caller hangs up.
+    rec = Recorder(delay=0.05)
+    task = asyncio.ensure_future(go(rec))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.1)
+    check(
+        task.cancelled()
+        and rec.done == ["toggle"]
+        and len(rec.records) == 1
+        and rec.records[0].allowed,
+        "hang-up: the action finishes and is recorded once",
+    )
+
+    # 3. Once the call started, a failure or a timeout is "not sure", recorded.
+    rec = Recorder(error=RuntimeError("boom"))
+    got = await go(rec)
+    check(
+        got.unsure and got.reason.startswith(grants.UNSURE) and len(rec.records) == 1,
+        "failure: 'not sure', recorded",
+    )
+    rec = Recorder(delay=1.0)
+    got = await go(rec, seconds=0.05)
+    check(
+        got.unsure and not got.allowed and len(rec.records) == 1,
+        "timeout: 'not sure', recorded",
+    )
+    rec = Recorder()
+    got = await go(rec)
+    check(
+        got.allowed and not got.unsure and len(rec.records) == 1,
+        "success: done, recorded once",
+    )
+
+    # 4. Old or missing lists, and a withdrawn grant, are refused.
+    max_age = grants.DIRECTORY_MAX_AGE
+    check(not grants.directory_fresh(None, 100.0), "lists: never fetched is not fresh")
+    check(grants.directory_fresh(90.0, 100.0), "lists: ten seconds old is fresh")
+    check(
+        not grants.directory_fresh(99.0 - max_age, 100.0), "lists: too old is not fresh"
+    )
+    check(
+        not grants.directory_fresh(200.0, 100.0), "lists: from the future is not fresh"
+    )
+    rec = Recorder()
+    got = await go(rec, w=None)
+    check(
+        not got.allowed and not rec.calls and len(rec.records) == 1,
+        "welkom down or lists old: refused, recorded",
+    )
+    rec = Recorder()
+    got = await go(rec, w=world(role_grants={}))
+    check(not got.allowed and not rec.calls, "a withdrawn grant: refused")
+
+    # 5. `like` stands alone; 6. `sign_in` sits on the entry and must be exact.
+    unlock = {DOOR: ["unlock"]}
+    for name, raw, ok in [
+        ("like alone", {"like": "nurse"}, True),
+        (
+            "like with a condition",
+            {"like": "nurse", "when": "perimeter_disarmed"},
+            False,
+        ),
+        ("like with where", {"like": "nurse", "where": "home"}, False),
+        ("sign_in password", {"do": unlock, "sign_in": "password"}, True),
+        ("sign_in empty", {"do": unlock, "sign_in": ""}, False),
+        ("sign_in misspelled", {"do": unlock, "sign_in": "passwrod"}, False),
+        ("sign_in a list", {"do": unlock, "sign_in": ["password"]}, False),
+        ("where a list", {"where": ["home"]}, False),
+        ("when a list", {"when": ["perimeter_disarmed"]}, False),
+    ]:
+        check((grants.parse_one(raw) is not None) is ok, f"parse: {name}")
+
+    def door(w: Any, a: Any) -> bool:
+        return grants.decide(w, a, DOOR, "unlock").allowed
+
+    check(
+        door(world(), actor("handyman", True, "password")),
+        "sign_in: own account by password",
+    )
+    check(
+        not door(world(), actor("handyman", False, "password")),
+        "sign_in: a device only is refused",
+    )
+    check(
+        not door(world(), actor("handyman", True, "welkom")),
+        "sign_in: own account via welkom is refused",
+    )
+    legacy = world(legacy_sign_in=frozenset({"handyman"}))
+    check(
+        not door(legacy, actor("handyman", True, "password")),
+        "sign_in left on the person: refused",
+    )
+
+    # 7. One account, one person; never a role's or the default account.
+    people = {"one": "u1", "two-a": "u2", "two-b": "u2", "shared": "r1", "dflt": "d1"}
+
+    def owner_of(user: Any) -> Any:
+        return grants.account_person(user, people, {"resident": "r1"}, "d1")
+
+    check(owner_of("u1") == "one", "account: one person's own account")
+    check(owner_of("u2") is None, "account: two people on one account, neither")
+    check(owner_of("r1") is None, "account: a role's account is nobody's own")
+    check(owner_of("d1") is None, "account: the default account is nobody's own")
+    check(owner_of(None) is None, "account: no user, nobody")
+
+    # Extra data is dropped; the same tap twice is done once.
+    rec = Recorder()
+    await go(rec, b=body(data={"entity_id": DOOR, "code": "1234"}))
+    check(
+        rec.calls == [("input_boolean", "toggle", {"entity_id": NOISE})],
+        "extra service data is dropped",
+    )
+    rec, taps = Recorder(), grants.TapLedger()
+    await go(rec, taps=taps)
+    again = await go(rec, taps=taps)
+    check(
+        not again.allowed and len(rec.calls) == 1 and len(rec.records) == 2,
+        "the same tap twice: done once, both recorded",
+    )
+
+
+def main() -> int:
+    failed = 0
+
+    def check(ok: Any, label: str) -> None:
+        nonlocal failed
+        print(f"{'PASS' if ok else 'FAIL'}: {label}")
+        failed += not ok
+
+    asyncio.run(checks(check))
+    print(f"\n{failed} failed" if failed else "\nall passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

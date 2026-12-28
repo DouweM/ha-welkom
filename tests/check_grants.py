@@ -58,7 +58,7 @@ def world(**changes: Any) -> Any:
             "loop-b": grants.parse([{"like": "loop-a"}]),
         },
         "person_grants": {
-            "handyman": grants.parse([AT_THE_DOOR]),
+            "handyman": grants.parse([{**AT_THE_DOOR, "sign_in": "password"}]),
             "family": grants.parse([AT_THE_DOOR]),
             "nanny": grants.parse([{"like": "nurse"}]),
         },
@@ -72,7 +72,6 @@ def world(**changes: Any) -> Any:
             "no-role": None,
             "odd-role": "made-up",
         },
-        "person_sign_in": {"handyman": "password"},
         "home_networks": frozenset({"house", "guests"}),
         "perimeter": "disarmed",
         "entrances": True,

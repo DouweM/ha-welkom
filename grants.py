@@ -29,15 +29,34 @@ the real boundary, not this.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from ipaddress import IPv4Network, IPv6Network, ip_address
 from typing import Any
 
-KEYS = frozenset({"see", "do", "where", "when", "like"})
+KEYS = frozenset({"see", "do", "where", "when", "like", "sign_in"})
 WHERE = frozenset({"home"})
 WHEN = frozenset({"perimeter_disarmed"})
 SIGN_INS = frozenset({"password", "welkom"})
+GRANT_SIGN_INS = frozenset({"password"})
+"""What a grant's `sign_in` may ask for. Anything else, an empty value too,
+makes the entry grant nothing."""
+
+READ_ONLY_GROUP = "system-read-only"
+"""The bridge user on the main instance must be in Home Assistant's read-only
+group and nothing else: its token sits on the shared instance and must not be
+able to act on the main one by itself."""
+
+DIRECTORY_MAX_AGE = 300.0
+"""Seconds welkom's people and roles may be old before the bridge refuses: a
+withdrawn grant stops within this, and an outage doesn't keep an old list."""
+
+CALL_TIMEOUT = 8.0
+"""Seconds the main instance waits for an allowed action before it answers
+"not sure"; less than the shared instance waits for that answer."""
+
+UNSURE = "not sure it happened: look before tapping again"
 
 ENTRANCE_DOMAINS = frozenset({"lock", "cover", "alarm_control_panel"})
 """Domains whose actions open, close or arm the house. The bridge refuses them
@@ -69,6 +88,7 @@ class Grant:
     where: str | None = None
     when: str | None = None
     like: str | None = None
+    sign_in: str | None = None
 
 
 def _strings(value: Any) -> frozenset[str] | None:
@@ -93,11 +113,19 @@ def parse_one(raw: Any) -> Grant | None:
     if not set(item) <= KEYS:
         return None
     where, when, like = item.get("where"), item.get("when"), item.get("like")
-    if where is not None and where not in WHERE:
+    if where is not None and not (isinstance(where, str) and where in WHERE):
         return None
-    if when is not None and when not in WHEN:
+    if when is not None and not (isinstance(when, str) and when in WHEN):
         return None
-    if like is not None and not (isinstance(like, str) and like):
+    # `like` stands alone: a condition next to it would be silently dropped.
+    if like is not None and not (
+        isinstance(like, str) and like and set(item) == {"like"}
+    ):
+        return None
+    sign_in = item.get("sign_in")
+    if sign_in is not None and not (
+        isinstance(sign_in, str) and sign_in in GRANT_SIGN_INS
+    ):
         return None
     see = _strings(item.get("see", []))
     if see is None or not all(is_entity_id(entity_id) for entity_id in see):
@@ -111,7 +139,7 @@ def parse_one(raw: Any) -> Grant | None:
         if not is_entity_id(entity_id) or services is None:
             return None
         do[entity_id] = services
-    return Grant(see=see, do=do, where=where, when=when, like=like)
+    return Grant(see=see, do=do, where=where, when=when, like=like, sign_in=sign_in)
 
 
 def parse(raw: Any) -> list[Grant]:
@@ -210,8 +238,9 @@ class World:
     person_grants: Mapping[str, Sequence[Grant]]
     person_roles: Mapping[str, str | None]
     """Every person welkom knows, with their assigned role."""
-    person_sign_in: Mapping[str, str] = field(default_factory=dict)
-    """People whose own grants need their own account, signed in this way."""
+    legacy_sign_in: frozenset[str] = frozenset()
+    """People whose welkom entry still has `sign_in` on the person rather than
+    on each grant: their own grants are refused until it is moved."""
     home_networks: frozenset[str] = frozenset()
     """welkom network ids that are the house itself (never a travel router)."""
     perimeter: str | None = None
@@ -223,6 +252,8 @@ class World:
 class Decision:
     allowed: bool
     reason: str
+    unsure: bool = False
+    """The action started but whether it happened isn't known."""
 
 
 def _refuse(reason: str) -> Decision:
@@ -264,8 +295,7 @@ def decide(world: World, actor: Actor, entity_id: str, service: str) -> Decision
         return _refuse("the request's role isn't the person's own")
 
     grants = expand(world.role_grants.get(assigned or "", ()), world.role_grants)
-    needs = world.person_sign_in.get(actor.person)
-    if needs is None or (actor.person_from_account and needs == actor.signed_in_by):
+    if actor.person not in world.legacy_sign_in:
         grants += expand(world.person_grants.get(actor.person, ()), world.role_grants)
 
     reason = "not granted"
@@ -279,6 +309,11 @@ def decide(world: World, actor: Actor, entity_id: str, service: str) -> Decision
             continue
         if grant.when == "perimeter_disarmed" and world.perimeter != "disarmed":
             reason = "only while the perimeter is disarmed"
+            continue
+        if grant.sign_in is not None and not (
+            actor.person_from_account and actor.signed_in_by == grant.sign_in
+        ):
+            reason = "only from the person's own account, signed in with a password"
             continue
         return Decision(True, "granted")
     return _refuse(reason)
@@ -351,3 +386,123 @@ def policy(grants: Iterable[Grant], domains: Iterable[str]) -> dict[str, Any]:
             "entity_ids": {entity_id: {"read": True} for entity_id in cameras},
         }
     }
+
+
+def account_person(
+    user_id: str | None,
+    person_users: Mapping[str, str],
+    role_users: Mapping[str, str],
+    default_user: str | None,
+) -> str | None:
+    """The welkom person whose own account `user_id` is: only when exactly one
+    person maps to it, and it is no role's account and not the default one."""
+    if not user_id or user_id == default_user or user_id in role_users.values():
+        return None
+    people = [person for person, user in person_users.items() if user == user_id]
+    return people[0] if len(people) == 1 else None
+
+
+def bridge_user_refusal(
+    user_id: str | None,
+    bridge_users: Iterable[str],
+    group_ids: Iterable[str],
+    *,
+    is_owner: bool,
+    is_admin: bool,
+    is_active: bool,
+) -> str | None:
+    """Why this user may not call the bridge, or None if it may: one of the
+    bridge users, active, and read-only (see READ_ONLY_GROUP)."""
+    if not user_id or user_id not in set(bridge_users):
+        return "not the bridge"
+    if not is_active or is_owner or is_admin or set(group_ids) != {READ_ONLY_GROUP}:
+        return "the bridge user must be read-only"
+    return None
+
+
+def directory_fresh(
+    fetched_at: float | None, now: float, max_age: float = DIRECTORY_MAX_AGE
+) -> bool:
+    """Whether welkom's people and roles came back recently enough."""
+    return fetched_at is not None and 0 <= now - fetched_at <= max_age
+
+
+_RUNNING: set[asyncio.Task[Decision]] = set()
+
+
+async def perform(
+    call: Callable[[], Awaitable[object]],
+    record: Callable[[Decision], None],
+    seconds: float = CALL_TIMEOUT,
+) -> Decision:
+    """Do an allowed action and record how it went, exactly once.
+
+    In a task of its own, shielded: if whoever asked hangs up, the action still
+    finishes and is still recorded. Once it has started, any failure, a timeout
+    too, is "not sure": a gate that toggles may have moved.
+    """
+
+    async def run() -> Decision:
+        decision = Decision(False, UNSURE, unsure=True)
+        try:
+            async with asyncio.timeout(seconds):
+                await call()
+            decision = Decision(True, "done")
+        except Exception as err:
+            decision = Decision(False, f"{UNSURE} ({type(err).__name__})", unsure=True)
+        finally:
+            record(decision)
+        return decision
+
+    task = asyncio.ensure_future(run())
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
+    return await asyncio.shield(task)
+
+
+async def handle(
+    body: Mapping[str, Any],
+    world: World | None,
+    taps: TapLedger,
+    now: float,
+    call: Callable[[str, str, dict[str, Any]], Awaitable[object]],
+    record: Callable[[Mapping[str, Any], Decision], None],
+    seconds: float = CALL_TIMEOUT,
+) -> Decision:
+    """The main instance's side of the bridge: decide on a body from the shared
+    instance, do it if allowed, and record it either way."""
+
+    def text(key: str) -> str | None:
+        value = body.get(key)
+        return value if isinstance(value, str) and value else None
+
+    entity_id, service = text("entity_id") or "", text("service") or ""
+    actor = Actor(
+        role=text("role"),
+        network=text("network"),
+        person=text("person"),
+        person_from_account=body.get("person_from_account") is True,
+        signed_in_by=text("signed_in_by"),
+    )
+    what = {
+        "entity_id": entity_id,
+        "service": service,
+        "role": actor.role,
+        "network": actor.network,
+        "person": actor.person,
+    }
+    if not taps.accept(body.get("tap"), now):
+        decision = _refuse("this tap was already handled")
+    elif world is None:
+        decision = _refuse("welkom's people and roles aren't loaded or are out of date")
+    else:
+        decision = decide(world, actor, entity_id, service)
+    if not decision.allowed:
+        record(what, decision)
+        return decision
+    data = service_data(entity_id, service, body.get("data"))
+    return await perform(
+        lambda: call(entity_id.split(".")[0], service, data),
+        lambda done: record(what, done),
+        seconds,
+    )

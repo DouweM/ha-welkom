@@ -60,6 +60,8 @@ jobs:
         run: uv run python tests/check_heard.py
       - name: Check grants
         run: uv run python tests/check_grants.py
+      - name: Check bridge
+        run: uv run python tests/check_bridge.py
 
   # hassfest manifest/translation validation is omitted because hacs.json sets
   # content_in_root, so the integration dir is the repo root ("ha-welkom") and

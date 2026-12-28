@@ -11,9 +11,9 @@ against the grants in welkom (see grants.py) before doing anything.
   welkom headers, the person from the account when it is someone's own, and how
   the session signed in from its refresh token's credential. It never retries.
 - On the main instance, ``WelkomBridgeView`` takes it from the bridge's own
-  user only, accepts each tap id once, decides, calls the service in the
-  entity's own domain with only the data grants.service_data lets through, and
-  fires ``welkom_bridge_action`` either way.
+  read-only user only, accepts each tap id once, decides, does the action
+  without any user (that user can't act), shielded so a hang-up can't stop it
+  halfway, and fires ``welkom_bridge_action`` either way (grants.handle).
 
 Whatever can't be decided is refused. The main instance believes what the
 shared one says about who asked: see grants.py for what that leaves open.
@@ -21,6 +21,7 @@ shared one says about who asked: see grants.py for what that leaves open.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from http import HTTPStatus
 import logging
 from pathlib import Path
@@ -33,7 +34,6 @@ from aiohttp import web
 from homeassistant.components import frontend
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import grants
@@ -51,14 +51,16 @@ from .const import (
     CONF_BRIDGE_TARGET,
     CONF_BRIDGE_TOKEN,
     CONF_BRIDGE_USERS,
+    CONF_DEFAULT_USER,
     CONF_PERSON_USERS,
+    CONF_ROLE_USERS,
     DOMAIN,
 )
 from .coordinator import WelkomCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-TIMEOUT = 10
+TIMEOUT = 15  # longer than the main instance's own grants.CALL_TIMEOUT
 DATA_BRIDGE_REGISTERED = "bridge_registered"
 
 NO_ANSWER = (
@@ -131,13 +133,11 @@ class WelkomActView(HomeAssistantView):
             return _refused("malformed request", HTTPStatus.BAD_REQUEST)
 
         auth = hass.data.get(DOMAIN, {}).get(DATA_AUTH_CONFIG) or {}
-        account_person = next(
-            (
-                person_id
-                for person_id, mapped in auth.get(CONF_PERSON_USERS, {}).items()
-                if mapped == user_id
-            ),
-            None,
+        account_person = grants.account_person(
+            user_id,
+            auth.get(CONF_PERSON_USERS, {}),
+            auth.get(CONF_ROLE_USERS, {}),
+            auth.get(CONF_DEFAULT_USER) or None,
         )
         actor = grants.actor_from_request(
             request.headers,
@@ -190,9 +190,12 @@ class WelkomActView(HomeAssistantView):
 
 
 def world(hass: HomeAssistant, options: dict[str, Any]) -> grants.World | None:
-    """What the main instance knows, or None if welkom isn't loaded."""
+    """What the main instance knows, or None if welkom's people and roles
+    aren't loaded or are out of date."""
     coordinator = _coordinator(hass)
     if coordinator is None or coordinator.people is None or coordinator.roles is None:
+        return None
+    if not grants.directory_fresh(coordinator.directory_at, time.monotonic()):
         return None
     people = list(coordinator.people.values())
     perimeter_id = options.get(CONF_BRIDGE_PERIMETER)
@@ -209,12 +212,13 @@ def world(hass: HomeAssistant, options: dict[str, Any]) -> grants.World | None:
             for person in people
         },
         person_roles={person.id: person.role_id for person in people},
-        # Any value counts: one that is no sign-in kind matches no session.
-        person_sign_in={
-            person.id: str(person.attrs.homeassistant.sign_in)
+        # `sign_in` goes on each grant now; one left on the person refuses
+        # that person's own grants until it is moved.
+        legacy_sign_in=frozenset(
+            person.id
             for person in people
             if person.attrs.homeassistant.sign_in is not None
-        },
+        ),
         home_networks=frozenset(options.get(CONF_BRIDGE_HOME_NETWORKS) or ()),
         perimeter=perimeter.state if perimeter else None,
         entrances=bool(options.get(CONF_BRIDGE_ENTRANCES, False)),
@@ -235,63 +239,58 @@ class WelkomBridgeView(HomeAssistantView):
     async def post(self, request: web.Request) -> web.Response:
         hass = self.hass
         options = _options(hass)
-        user_id = getattr(request.get("hass_user"), "id", None)
-        if not user_id or user_id not in (options.get(CONF_BRIDGE_USERS) or []):
-            return _refused("not the bridge")
-        parsed = await _json(request)
-        if parsed is None:
+        user = request.get("hass_user")
+        user_id = getattr(user, "id", None)
+        refusal = grants.bridge_user_refusal(
+            user_id,
+            options.get(CONF_BRIDGE_USERS) or [],
+            [group.id for group in getattr(user, "groups", None) or []],
+            is_owner=bool(getattr(user, "is_owner", False)),
+            is_admin=bool(getattr(user, "is_admin", False)),
+            is_active=bool(getattr(user, "is_active", False)),
+        )
+        if refusal is not None:
+            return _refused(refusal)
+        body = await _json(request)
+        if body is None:
             return _refused("malformed request", HTTPStatus.BAD_REQUEST)
-        body: dict[str, Any] = parsed
 
-        def text(key: str) -> str | None:
-            value = body.get(key)
-            return value if isinstance(value, str) and value else None
+        # Without a user: the bridge user is read-only, so its token, which the
+        # shared instance holds, can't act here by itself. Who asked, and
+        # through which bridge user, goes in the event.
+        context = Context()
 
-        entity_id, service = text("entity_id") or "", text("service") or ""
-        actor = grants.Actor(
-            role=text("role"),
-            network=text("network"),
-            person=text("person"),
-            person_from_account=body.get("person_from_account") is True,
-            signed_in_by=text("signed_in_by"),
-        )
-        known = world(hass, options)
-        if not self.taps.accept(body.get("tap"), time.monotonic()):
-            decision = grants.Decision(False, "this tap was already handled")
-        elif known is None:
-            decision = grants.Decision(False, "welkom's people and roles aren't loaded")
-        else:
-            decision = grants.decide(known, actor, entity_id, service)
-
-        context = Context(user_id=user_id)
-        if decision.allowed:
-            try:
-                await hass.services.async_call(
-                    entity_id.split(".")[0],
-                    service,
-                    grants.service_data(entity_id, service, body.get("data")),
-                    blocking=True,
-                    context=context,
-                )
-            except (HomeAssistantError, ValueError) as err:
-                decision = grants.Decision(False, f"the action failed: {err}")
-        hass.bus.async_fire(
-            BRIDGE_EVENT,
-            {
-                "entity_id": entity_id,
-                "service": service,
-                "role": actor.role,
-                "network": actor.network,
-                "person": actor.person,
-                "allowed": decision.allowed,
-                "reason": decision.reason,
-            },
-            context=context,
-        )
-        if not decision.allowed:
-            _LOGGER.info(
-                "Bridge refused %s %s: %s", service, entity_id, decision.reason
+        async def call(domain: str, service: str, data: dict[str, Any]) -> None:
+            await hass.services.async_call(
+                domain, service, data, blocking=True, context=context
             )
+
+        def record(what: Mapping[str, Any], decision: grants.Decision) -> None:
+            hass.bus.async_fire(
+                BRIDGE_EVENT,
+                {
+                    **what,
+                    "bridge_user": user_id,
+                    "allowed": decision.allowed,
+                    "unsure": decision.unsure,
+                    "reason": decision.reason,
+                },
+                context=context,
+            )
+            if not decision.allowed:
+                _LOGGER.info(
+                    "Bridge: %s %s: %s",
+                    what.get("service"),
+                    what.get("entity_id"),
+                    decision.reason,
+                )
+
+        decision = await grants.handle(
+            body, world(hass, options), self.taps, time.monotonic(), call, record
+        )
+        if decision.unsure:
+            return _refused(decision.reason, HTTPStatus.GATEWAY_TIMEOUT)
+        if not decision.allowed:
             return _refused(decision.reason)
         return _answer(True, decision.reason, HTTPStatus.OK)
 

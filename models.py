@@ -119,8 +119,8 @@ class Person(BaseModel):
             read by `grants.parse`, so a typo costs that entry only."""
 
             sign_in: Any = None
-            """How this person's own account must have signed in for their own
-            grants to apply (`password`). Any other value matches nothing."""
+            """Legacy: `sign_in` goes on each grant entry now. While it is set
+            here, this person's own grants are refused (see grants.World)."""
 
             @field_validator("handles", mode="before")
             @classmethod

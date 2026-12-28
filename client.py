@@ -137,6 +137,12 @@ class WelkomClient(BaseModel):
     #         self._devices = {device.id: device for device in devices}
     #     return self._devices
 
+    async def fetch_roles(self) -> list[Role]:
+        """Fetch the roles from the API, bypassing the cache."""
+        raw_roles = await self.request(f"{self.url}/api/roles")
+        self._roles = [Role.model_validate(role) for role in raw_roles]
+        return self._roles
+
     @property
     async def roles(self) -> list[Role]:
         """The configured roles, ordered from least to most privileged."""
