@@ -42,6 +42,14 @@ AT_THE_DOOR = {"do": DOOR_DO, "where": "home", "when": "perimeter_disarmed"}
 # The role only looks; the door and gates sit on named people.
 RESIDENT = [{"see": [DOOR_CAM], "where": "home"}]
 STAFF = [{"see": [DOOR_CAM], "where": "home"}]
+# Kinds that could open a gate without looking like it, and the alarm.
+ODD = {
+    "script.open_gate": ["turn_on"],
+    "button.gate_relay": ["press"],
+    "switch.gate_relay": ["turn_on"],
+    "scene.open_up": ["turn_on"],
+    "alarm_control_panel.house": ["alarm_disarm"],
+}
 
 ORDER = ["anon", "visitor", "nurse", "resident", "staff", "parent", "admin"]
 
@@ -61,6 +69,7 @@ def world(**changes: Any) -> Any:
             "handyman": grants.parse([{**AT_THE_DOOR, "sign_in": "password"}]),
             "family": grants.parse([AT_THE_DOOR]),
             "nanny": grants.parse([{"like": "nurse"}]),
+            "tinkerer": grants.parse([{"do": ODD}]),
         },
         "person_roles": {
             "nurse-1": "nurse",
@@ -68,6 +77,7 @@ def world(**changes: Any) -> Any:
             "nanny": "staff",
             "family": "resident",
             "friend": "resident",
+            "tinkerer": "resident",
             "owner": "admin",
             "no-role": None,
             "odd-role": "made-up",
@@ -320,6 +330,14 @@ def main() -> int:
     for name, w, a, entity_id, service, expected in DECISIONS:
         got = grants.decide(w, a, entity_id, service)
         check(got.allowed is expected, f"decide: {name} -> {got}")
+
+    tinkerer = actor("tinkerer", "resident")
+    for entity_id, services in ODD.items():
+        got = grants.decide(world(), tinkerer, entity_id, services[0])
+        check(
+            got.reason == grants.NOT_BRIDGED,
+            f"9. never bridged, even granted, entrances on: {entity_id} -> {got}",
+        )
 
     for name, raw, expected in PARSES:
         got = grants.parse_one(raw) is not None

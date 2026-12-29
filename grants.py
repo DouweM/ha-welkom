@@ -58,9 +58,27 @@ CALL_TIMEOUT = 8.0
 
 UNSURE = "not sure it happened: look before tapping again"
 
-ENTRANCE_DOMAINS = frozenset({"lock", "cover", "alarm_control_panel"})
-"""Domains whose actions open, close or arm the house. The bridge refuses them
+ACTION_DOMAINS = frozenset({"input_boolean", "light"})
+"""Kinds of entity the bridge acts on at all, besides ENTRANCE_DOMAINS. A list
+of what's allowed, not of what's refused: a script, a button, a switch or a
+scene could open a gate without looking like it, and an alarm panel is never
+bridged."""
+
+ENTRANCE_DOMAINS = frozenset({"lock", "cover"})
+"""Kinds whose actions open and close the house. The bridge refuses them
 unless its entrances option is on, whatever a grant says."""
+
+NOT_BRIDGED = "the bridge doesn't act on this kind of entity"
+
+PAUSE = 5.0
+"""Seconds an entity rests after an allowed action before the bridge takes
+another on it: two quick taps on a gate that toggles must not close what the
+first one opened."""
+
+FINISH_TIMEOUT = 120.0
+"""Seconds an allowed action may run in all. The answer goes back after
+CALL_TIMEOUT either way; the action itself keeps going until this, and only
+then is it given up and recorded as "not sure"."""
 
 LIKE_DEPTH = 3
 """How many `like` hops are followed; deeper chains (and cycles) grant nothing
@@ -275,8 +293,12 @@ def decide(world: World, actor: Actor, entity_id: str, service: str) -> Decision
     """Whether the actor may call `service` on `entity_id`."""
     if not is_entity_id(entity_id) or not service:
         return _refuse("malformed request")
-    if entity_id.split(".")[0] in ENTRANCE_DOMAINS and not world.entrances:
-        return _refuse("entrances are not enabled on the bridge")
+    domain = entity_id.split(".")[0]
+    if domain in ENTRANCE_DOMAINS:
+        if not world.entrances:
+            return _refuse("entrances are not enabled on the bridge")
+    elif domain not in ACTION_DOMAINS:
+        return _refuse(NOT_BRIDGED)
     if actor.signed_in_by not in SIGN_INS:
         return _refuse("no signed-in session")
 
@@ -364,6 +386,22 @@ class TapLedger:
         return True
 
 
+class Pauses:
+    """When each entity was last acted on, so it can rest for PAUSE seconds."""
+
+    def __init__(self, seconds: float = PAUSE) -> None:
+        self._seconds = seconds
+        self._last: dict[str, float] = {}
+
+    def take(self, entity_id: str, now: float) -> bool:
+        """Whether the entity may be acted on now; if so, its rest starts."""
+        last = self._last.get(entity_id)
+        if last is not None and 0 <= now - last < self._seconds:
+            return False
+        self._last[entity_id] = now
+        return True
+
+
 def policy(grants: Iterable[Grant], domains: Iterable[str]) -> dict[str, Any]:
     """A Home Assistant permission policy for an account on the shared instance.
 
@@ -436,18 +474,20 @@ async def perform(
     call: Callable[[], Awaitable[object]],
     record: Callable[[Decision], None],
     seconds: float = CALL_TIMEOUT,
+    finish: float = FINISH_TIMEOUT,
 ) -> Decision:
     """Do an allowed action and record how it went, exactly once.
 
-    In a task of its own, shielded: if whoever asked hangs up, the action still
-    finishes and is still recorded. Once it has started, any failure, a timeout
-    too, is "not sure": a gate that toggles may have moved.
+    In a task of its own, shielded: if whoever asked hangs up, or the answer
+    is due after `seconds`, the action still finishes and is recorded with its
+    real result. Only past `finish` is it given up. Any failure, that one too,
+    is "not sure": a gate that toggles may have moved.
     """
 
     async def run() -> Decision:
         decision = Decision(False, UNSURE, unsure=True)
         try:
-            async with asyncio.timeout(seconds):
+            async with asyncio.timeout(finish):
                 await call()
             decision = Decision(True, "done")
         except Exception as err:
@@ -459,7 +499,11 @@ async def perform(
     task = asyncio.ensure_future(run())
     _RUNNING.add(task)
     task.add_done_callback(_RUNNING.discard)
-    return await asyncio.shield(task)
+    try:
+        async with asyncio.timeout(seconds):
+            return await asyncio.shield(task)
+    except TimeoutError:
+        return Decision(False, f"{UNSURE} (still running)", unsure=True)
 
 
 async def handle(
@@ -470,9 +514,11 @@ async def handle(
     call: Callable[[str, str, dict[str, Any]], Awaitable[object]],
     record: Callable[[Mapping[str, Any], Decision], None],
     seconds: float = CALL_TIMEOUT,
+    pauses: Pauses | None = None,
 ) -> Decision:
     """The main instance's side of the bridge: decide on a body from the shared
-    instance, do it if allowed, and record it either way."""
+    instance, do it if allowed, and record it either way. With `pauses`, each
+    entity rests for PAUSE seconds after an allowed action."""
 
     def text(key: str) -> str | None:
         value = body.get(key)
@@ -499,6 +545,8 @@ async def handle(
         decision = _refuse("welkom's people and roles aren't loaded or are out of date")
     else:
         decision = decide(world, actor, entity_id, service)
+    if decision.allowed and pauses is not None and not pauses.take(entity_id, now):
+        decision = _refuse("just done: wait a few seconds before tapping again")
     if not decision.allowed:
         record(what, decision)
         return decision

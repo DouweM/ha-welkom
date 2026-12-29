@@ -102,6 +102,7 @@ async def checks(check: Any) -> None:
         b: Any = None,
         taps: Any = None,
         seconds: float = 1.0,
+        pauses: Any = None,
     ) -> Any:
         return grants.handle(
             b or body(),
@@ -111,6 +112,7 @@ async def checks(check: Any) -> None:
             rec.call,
             rec.record,
             seconds,
+            pauses=pauses,
         )
 
     # 1. Only a read-only bridge user may call the bridge.
@@ -147,11 +149,30 @@ async def checks(check: Any) -> None:
         got.unsure and got.reason.startswith(grants.UNSURE) and len(rec.records) == 1,
         "failure: 'not sure', recorded",
     )
-    rec = Recorder(delay=1.0)
+    rec = Recorder(delay=0.2)
     got = await go(rec, seconds=0.05)
+    early = len(rec.records)
+    await asyncio.sleep(0.3)
     check(
-        got.unsure and not got.allowed and len(rec.records) == 1,
-        "timeout: 'not sure', recorded",
+        got.unsure
+        and not got.allowed
+        and early == 0
+        and rec.done == ["toggle"]
+        and len(rec.records) == 1
+        and rec.records[0].allowed,
+        "B. slow: 'not sure' at once; the action finishes, its real result recorded",
+    )
+    rec = Recorder(delay=1.0)
+    got = await grants.perform(
+        lambda: rec.call("input_boolean", "toggle", {}),
+        lambda done: rec.record(None, done),
+        0.02,
+        0.05,
+    )
+    await asyncio.sleep(0.1)
+    check(
+        got.unsure and not rec.done and len(rec.records) == 1 and rec.records[0].unsure,
+        "B. hung: given up at the finish limit, recorded 'not sure' once",
     )
     rec = Recorder()
     got = await go(rec)
@@ -267,6 +288,28 @@ async def checks(check: Any) -> None:
         not again.allowed and len(rec.calls) == 1 and len(rec.records) == 2,
         "the same tap twice: done once, both recorded",
     )
+
+    # 8. Each entity rests after an allowed action.
+    pauses = grants.Pauses(5.0)
+    check(pauses.take(NOISE, 0.0), "8. pause: the first tap goes")
+    check(not pauses.take(NOISE, 2.0), "8. pause: a second tap within it is refused")
+    check(pauses.take(DOOR, 2.0), "8. pause: another entity isn't held up")
+    check(pauses.take(NOISE, 5.5), "8. pause: after it, the entity goes again")
+    check(grants.PAUSE == 5.0, "8. pause: 5 seconds")
+    rec, pauses = Recorder(), grants.Pauses()
+    first = await go(rec, pauses=pauses)
+    second = await go(rec, b=body(tap="tap-0002-bbbb"), pauses=pauses)
+    check(
+        first.allowed
+        and not second.allowed
+        and len(rec.calls) == 1
+        and len(rec.records) == 2,
+        "8. two quick taps, two ids: done once, both recorded",
+    )
+    rec, pauses = Recorder(), grants.Pauses()
+    await go(rec, w=world(role_grants={}), pauses=pauses)
+    after = await go(rec, b=body(tap="tap-0003-cccc"), pauses=pauses)
+    check(after.allowed, "8. a refused tap doesn't start the pause")
 
 
 def main() -> int:

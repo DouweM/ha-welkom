@@ -235,6 +235,7 @@ class WelkomBridgeView(HomeAssistantView):
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.taps = grants.TapLedger()
+        self.pauses = grants.Pauses()
 
     async def post(self, request: web.Request) -> web.Response:
         hass = self.hass
@@ -286,7 +287,13 @@ class WelkomBridgeView(HomeAssistantView):
                 )
 
         decision = await grants.handle(
-            body, world(hass, options), self.taps, time.monotonic(), call, record
+            body,
+            world(hass, options),
+            self.taps,
+            time.monotonic(),
+            call,
+            record,
+            pauses=self.pauses,
         )
         if decision.unsure:
             return _refused(decision.reason, HTTPStatus.GATEWAY_TIMEOUT)
