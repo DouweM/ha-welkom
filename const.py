@@ -334,7 +334,7 @@ CONF_BRIDGE_USERS = "bridge_users"  # HA user ids allowed to call the bridge
 CONF_BRIDGE_OWNER_ROLE = "bridge_owner_role"  # this role and above never bridge
 CONF_BRIDGE_HOME_NETWORKS = "bridge_home_networks"  # welkom network ids
 CONF_BRIDGE_PERIMETER = "bridge_perimeter"  # an alarm_control_panel entity id
-CONF_BRIDGE_ENTRANCES = "bridge_entrances"  # locks, covers, alarms at all
+CONF_BRIDGE_ENTRANCES = "bridge_entrances"  # locks and covers at all
 # The shared instance: where actions go, and grants as permission groups.
 CONF_BRIDGE_TARGET = "bridge_target"  # the main instance's base URL
 CONF_BRIDGE_TOKEN = "bridge_token"  # a token of the main instance's bridge user

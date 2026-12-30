@@ -299,12 +299,34 @@ instance's bridge user must be read-only: the action runs without a user, and
 welkom's people and roles more than five minutes old are refused. A button on the shared instance
 uses `tap_action: {action: fire-dom-event, welkom_act: {entity_id, service}}`
 with the main instance's entity id. The *Bridge* options step sets both sides;
-everything refuses until set, and locks, covers and alarm panels stay refused
-unless *Allow entrances* is on. Each tap is sent once with an id the main
-instance accepts once; a lost answer shows "not sure it happened".
+everything refuses until set. The bridge acts only on lights and input
+booleans, plus locks and covers once *Allow entrances* is on. Scripts, buttons,
+switches, scenes and alarm panels are refused whatever a grant says: any of
+them could open a gate without looking like one. Each tap is sent once with an
+id the main instance accepts once, and the same entity takes no new action while
+one is still running, nor for 5 seconds after it ends, so two taps can't toggle
+a gate back. The answer
+comes within 8 seconds; if the action is still running then, it says "not
+sure it happened", and the action finishes and is recorded with its real
+result (given up after two minutes).
 
 What it does **not** protect against: the main instance believes what the
 shared instance says about who asked, so whoever controls the shared instance
 can claim any person. And while the shared instance holds a main-instance
 account that can act on its own (a mirror of entities, say), that account is
 the boundary: make it read-only before relying on the bridge.
+
+**Read-only is less than it sounds.** Home Assistant checks its read-only group
+only for actions on entities. A read-only account can still read every state
+and call script services, `shell_command` and the like. So before a read-only
+token goes to the shared instance, look at which scripts and commands the main
+instance has, and make any that act (open, unlock, approve a visitor) check who
+called. Home Assistant's user screen can't make a user read-only, and saving a
+user there may reset it: set the group with the websocket command
+`config/auth/update` (`group_ids: ["system-read-only"]`) and read it back with
+`config/auth/list` after every change. If welkom's entities on the main
+instance are switched off, its people and roles stop refreshing, and the bridge
+refuses everything after five minutes.
+
+`see` isn't enforced by the bridge, and `where` and `sign_in` next to it don't
+count yet: leave *Apply grants as permission groups* off until they do.
