@@ -11,6 +11,7 @@ import voluptuous as vol
 
 from homeassistant.components import frontend
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_ID, CONF_URL, Platform
 from homeassistant.core import (
     HomeAssistant,
@@ -23,6 +24,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
+from .actions import Candidate, usable
 from .auth import (
     DATA_AUTH_INJECTED,
     async_setup_welkom_auth,
@@ -86,14 +88,35 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 @callback
+def _coordinators(hass: HomeAssistant, *, writes: bool) -> list[WelkomCoordinator]:
+    """The coordinators an action may use; see actions.py."""
+    candidates: list[Candidate[WelkomCoordinator]] = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        coordinator = getattr(entry, "runtime_data", None)
+        candidates.append(
+            Candidate(
+                loaded=entry.state is ConfigEntryState.LOADED,
+                entities=bool(
+                    entry.options.get(CONF_CREATE_ENTITIES, DEFAULT_CREATE_ENTITIES)
+                ),
+                coordinator=coordinator
+                if isinstance(coordinator, WelkomCoordinator)
+                else None,
+            )
+        )
+    try:
+        return usable(candidates, writes=writes)
+    except LookupError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
+@callback
 def _async_register_actions(hass: HomeAssistant) -> None:
     """welkom's actions, registered once; each acts on the loaded entries."""
 
     async def _handle_refresh(call: ServiceCall) -> None:
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            coordinator = getattr(entry, "runtime_data", None)
-            if isinstance(coordinator, WelkomCoordinator):
-                await coordinator.async_request_refresh()
+        for coordinator in _coordinators(hass, writes=False):
+            await coordinator.async_request_refresh()
 
     hass.services.async_register(DOMAIN, "refresh", _handle_refresh)
 
@@ -106,15 +129,12 @@ def _async_register_actions(hass: HomeAssistant) -> None:
         """
         device = call.data["device"]
         suspended = call.data.get("suspended", True)
-        loaded = False
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            coordinator = getattr(entry, "runtime_data", None)
-            if isinstance(coordinator, WelkomCoordinator):
-                loaded = True
+        for coordinator in _coordinators(hass, writes=True):
+            try:
                 await coordinator.client.set_device_suspended(device, suspended)
-                await coordinator.async_request_refresh()
-        if not loaded:
-            raise HomeAssistantError("welkom isn't loaded yet; try again once it is")
+            except (aiohttp.ClientError, TimeoutError, ValueError) as e:
+                raise HomeAssistantError(f"Couldn't reach welkom: {e}") from e
+            await coordinator.async_request_refresh()
 
     hass.services.async_register(
         DOMAIN, "set_device_suspended", _handle_set_device_suspended
@@ -128,14 +148,11 @@ def _async_register_actions(hass: HomeAssistant) -> None:
         a failure shows in the calling automation's trace."""
         home_id = call.data.get("home")
         at = call.data.get("at")
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            coordinator = getattr(entry, "runtime_data", None)
-            if not isinstance(coordinator, WelkomCoordinator):
-                continue
+        for coordinator in _coordinators(hass, writes=True):
             home = home_id or coordinator.home.id
             try:
                 homes = await coordinator.client.homes
-            except (aiohttp.ClientError, TimeoutError) as e:
+            except (aiohttp.ClientError, TimeoutError, ValueError) as e:
                 raise HomeAssistantError(f"Couldn't reach welkom: {e}") from e
             if home not in homes:
                 continue
