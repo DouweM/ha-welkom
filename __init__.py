@@ -21,6 +21,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers.typing import ConfigType
 
 from .auth import (
     DATA_AUTH_INJECTED,
@@ -68,16 +69,25 @@ _PLATFORMS: list[Platform] = [
 ]
 
 
-async def _async_setup_shared(hass: HomeAssistant) -> None:
-    """Register the refresh service and frontend script, once across entries.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-    The frontend script pings a same-origin URL on dashboard load/foreground so
-    the viewing device registers forward-auth activity with welkom, then calls
-    welkom.refresh so the fresh activity shows up within seconds instead of on
-    the next poll.
+DATA_SHARED_REGISTERED = "shared_registered"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register welkom's actions as soon as the integration loads.
+
+    Not in async_setup_entry: there they only appeared once the first fetch
+    from welkom had succeeded, so an automation that ran at start before that
+    (welkom slow or unreachable) found no action and left a repair behind.
     """
-    if hass.services.has_service(DOMAIN, "refresh"):
-        return
+    _async_register_actions(hass)
+    return True
+
+
+@callback
+def _async_register_actions(hass: HomeAssistant) -> None:
+    """welkom's actions, registered once; each acts on the loaded entries."""
 
     async def _handle_refresh(call: ServiceCall) -> None:
         for entry in hass.config_entries.async_entries(DOMAIN):
@@ -96,11 +106,15 @@ async def _async_setup_shared(hass: HomeAssistant) -> None:
         """
         device = call.data["device"]
         suspended = call.data.get("suspended", True)
+        loaded = False
         for entry in hass.config_entries.async_entries(DOMAIN):
             coordinator = getattr(entry, "runtime_data", None)
             if isinstance(coordinator, WelkomCoordinator):
+                loaded = True
                 await coordinator.client.set_device_suspended(device, suspended)
                 await coordinator.async_request_refresh()
+        if not loaded:
+            raise HomeAssistantError("welkom isn't loaded yet; try again once it is")
 
     hass.services.async_register(
         DOMAIN, "set_device_suspended", _handle_set_device_suspended
@@ -159,6 +173,20 @@ async def _async_setup_shared(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
+
+
+async def _async_setup_shared(hass: HomeAssistant) -> None:
+    """Register the frontend scripts and beacon views, once across entries.
+
+    The frontend script pings a same-origin URL on dashboard load/foreground so
+    the viewing device registers forward-auth activity with welkom, then calls
+    welkom.refresh so the fresh activity shows up within seconds instead of on
+    the next poll.
+    """
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if domain_data.get(DATA_SHARED_REGISTERED):
+        return
+    domain_data[DATA_SHARED_REGISTERED] = True
 
     await hass.http.async_register_static_paths(
         [
@@ -222,7 +250,7 @@ async def async_setup_entry(
 
         # TODO: Auto-create through entity?
         device_registry = dr.async_get(hass)
-        device_registry.async_get_or_create(
+        hub = device_registry.async_get_or_create(
             config_entry_id=config_entry.entry_id,
             identifiers={(DOMAIN, client.unique_id)},  # TODO: connections as well?
             manufacturer="@DouweM",
@@ -250,7 +278,24 @@ async def async_setup_entry(
             coordinator.async_add_listener(_prune_removed_people)
         )
 
+        @callback
+        def _link_to_hub() -> None:
+            """Hang this entry's devices under its hub device.
+
+            Set in the registry, not with DeviceInfo's `via_device`: Home
+            Assistant deprecated that parameter of async_get_or_create, and
+            `via_device_id` isn't there in every version this runs on.
+            """
+            for device in dr.async_entries_for_config_entry(
+                device_registry, config_entry.entry_id
+            ):
+                if device.id != hub.id and device.via_device_id != hub.id:
+                    device_registry.async_update_device(device.id, via_device_id=hub.id)
+
+        config_entry.async_on_unload(coordinator.async_add_listener(_link_to_hub))
+
         await hass.config_entries.async_forward_entry_setups(config_entry, platforms)
+        _link_to_hub()
 
         # Changes as they happen instead of on the next poll; see changes.py.
         config_entry.async_create_background_task(

@@ -200,7 +200,6 @@ class WelkomTrackerDescription(TrackerEntityDescription):
         return DeviceInfo(
             name=self.device_name,
             identifiers={(DOMAIN, self.device_id)},
-            via_device=(DOMAIN, self.client.unique_id),
         )
 
 
@@ -893,7 +892,6 @@ class WelkomRoamingTracker(
         self._attr_device_info = DeviceInfo(
             name=home.display_name,
             identifiers={(DOMAIN, home.unique_id)},
-            via_device=(DOMAIN, coordinator.client.unique_id),
             suggested_area=home.display_name,
         )
 

@@ -320,7 +320,6 @@ class WelkomAreaSensorDescription(SensorEntityDescription):
         return DeviceInfo(
             name=self.device_name,
             identifiers={(DOMAIN, self.device_id)},
-            via_device=(DOMAIN, self.client.unique_id),
             suggested_area=self.device_name,
         )
 
@@ -389,7 +388,6 @@ class WelkomPersonSensorDescription(SensorEntityDescription):
         return DeviceInfo(
             name=self.device_name,
             identifiers={(DOMAIN, self.device_id)},
-            via_device=(DOMAIN, self.client.unique_id),
         )
 
 
@@ -685,7 +683,6 @@ class WelkomDeviceSensorDescription(SensorEntityDescription):
         return DeviceInfo(
             name=self.device_name,
             identifiers={(DOMAIN, self.device_id)},
-            via_device=(DOMAIN, self.client.unique_id),
         )
 
 
