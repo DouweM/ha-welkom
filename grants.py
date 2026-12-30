@@ -33,6 +33,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from ipaddress import IPv4Network, IPv6Network, ip_address
+import time
 from typing import Any
 
 KEYS = frozenset({"see", "do", "where", "when", "like", "sign_in"})
@@ -71,9 +72,9 @@ unless its entrances option is on, whatever a grant says."""
 NOT_BRIDGED = "the bridge doesn't act on this kind of entity"
 
 PAUSE = 5.0
-"""Seconds an entity rests after an allowed action before the bridge takes
-another on it: two quick taps on a gate that toggles must not close what the
-first one opened."""
+"""Seconds an entity rests after an allowed action ends before the bridge takes
+another on it; while one runs it takes none at all. Two taps on a gate that
+toggles must not close what the first one opened, however slow the first is."""
 
 FINISH_TIMEOUT = 120.0
 """Seconds an allowed action may run in all. The answer goes back after
@@ -387,19 +388,32 @@ class TapLedger:
 
 
 class Pauses:
-    """When each entity was last acted on, so it can rest for PAUSE seconds."""
+    """Which entities are busy or resting: no action is stacked on one that is
+    still running, and each rests PAUSE seconds after its action ends."""
 
-    def __init__(self, seconds: float = PAUSE) -> None:
+    def __init__(
+        self, seconds: float = PAUSE, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._seconds = seconds
+        self._clock = clock
+        self._running: set[str] = set()
         self._last: dict[str, float] = {}
 
     def take(self, entity_id: str, now: float) -> bool:
-        """Whether the entity may be acted on now; if so, its rest starts."""
-        last = self._last.get(entity_id)
-        if last is not None and 0 <= now - last < self._seconds:
+        """Whether the entity may be acted on now: nothing running on it and its
+        rest over. If so, it counts as running until `finish`."""
+        if entity_id in self._running:
             return False
-        self._last[entity_id] = now
+        last = self._last.get(entity_id)
+        if last is not None and now - last < self._seconds:
+            return False
+        self._running.add(entity_id)
         return True
+
+    def finish(self, entity_id: str) -> None:
+        """The action on the entity ended, however it went: its rest starts."""
+        self._running.discard(entity_id)
+        self._last[entity_id] = self._clock()
 
 
 def policy(grants: Iterable[Grant], domains: Iterable[str]) -> dict[str, Any]:
@@ -517,8 +531,8 @@ async def handle(
     pauses: Pauses | None = None,
 ) -> Decision:
     """The main instance's side of the bridge: decide on a body from the shared
-    instance, do it if allowed, and record it either way. With `pauses`, each
-    entity rests for PAUSE seconds after an allowed action."""
+    instance, do it if allowed, and record it either way. With `pauses`, an
+    entity takes no action while one runs, nor for PAUSE seconds after."""
 
     def text(key: str) -> str | None:
         value = body.get(key)
@@ -546,15 +560,23 @@ async def handle(
     else:
         decision = decide(world, actor, entity_id, service)
     if decision.allowed and pauses is not None and not pauses.take(entity_id, now):
-        decision = _refuse("just done: wait a few seconds before tapping again")
+        decision = _refuse(
+            "still running or just done: wait a few seconds before tapping again"
+        )
     if not decision.allowed:
         record(what, decision)
         return decision
     data = service_data(entity_id, service, body.get("data"))
+
+    def done(decision: Decision) -> None:
+        try:
+            record(what, decision)
+        finally:
+            if pauses is not None:
+                pauses.finish(entity_id)
+
     return await perform(
-        lambda: call(entity_id.split(".")[0], service, data),
-        lambda done: record(what, done),
-        seconds,
+        lambda: call(entity_id.split(".")[0], service, data), done, seconds
     )
 
 

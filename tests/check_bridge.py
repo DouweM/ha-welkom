@@ -289,14 +289,19 @@ async def checks(check: Any) -> None:
         "the same tap twice: done once, both recorded",
     )
 
-    # 8. Each entity rests after an allowed action.
-    pauses = grants.Pauses(5.0)
+    # 8. No action stacked on a running one; each entity rests after it ends.
+    clock = [0.0]
+    pauses = grants.Pauses(5.0, clock=lambda: clock[0])
     check(pauses.take(NOISE, 0.0), "8. pause: the first tap goes")
-    check(not pauses.take(NOISE, 2.0), "8. pause: a second tap within it is refused")
+    check(not pauses.take(NOISE, 2.0), "8. pause: a tap while it runs is refused")
+    check(not pauses.take(NOISE, 60.0), "8. pause: still running, long after")
     check(pauses.take(DOOR, 2.0), "8. pause: another entity isn't held up")
-    check(pauses.take(NOISE, 5.5), "8. pause: after it, the entity goes again")
+    clock[0] = 70.0
+    pauses.finish(NOISE)
+    check(not pauses.take(NOISE, 73.0), "8. pause: within 5 s of the end, refused")
+    check(pauses.take(NOISE, 75.5), "8. pause: after it, the entity goes again")
     check(grants.PAUSE == 5.0, "8. pause: 5 seconds")
-    rec, pauses = Recorder(), grants.Pauses()
+    rec, pauses = Recorder(), grants.Pauses(clock=lambda: 0.0)
     first = await go(rec, pauses=pauses)
     second = await go(rec, b=body(tap="tap-0002-bbbb"), pauses=pauses)
     check(
@@ -306,10 +311,49 @@ async def checks(check: Any) -> None:
         and len(rec.records) == 2,
         "8. two quick taps, two ids: done once, both recorded",
     )
-    rec, pauses = Recorder(), grants.Pauses()
+    rec, pauses = Recorder(), grants.Pauses(clock=lambda: 0.0)
     await go(rec, w=world(role_grants={}), pauses=pauses)
     after = await go(rec, b=body(tap="tap-0003-cccc"), pauses=pauses)
     check(after.allowed, "8. a refused tap doesn't start the pause")
+
+    # Review of #6: a slow action is answered "not sure" at the answer limit
+    # and keeps running; a second tap with a new id, well past PAUSE, must not
+    # start it again.
+    rec, pauses = Recorder(delay=0.2), grants.Pauses(clock=lambda: 0.0)
+    first = await go(rec, seconds=0.02, pauses=pauses)
+    second = await grants.handle(
+        body(tap="tap-0004-dddd"),
+        world(),
+        grants.TapLedger(),
+        60.0,
+        rec.call,
+        rec.record,
+        1.0,
+        pauses=pauses,
+    )
+    await asyncio.sleep(0.3)
+    check(
+        first.unsure
+        and not second.allowed
+        and len(rec.calls) == 1
+        and rec.done == ["toggle"]
+        and len(rec.records) == 2,
+        "8. slow action still running: a later tap is refused, done once",
+    )
+    third = await grants.handle(
+        body(tap="tap-0005-eeee"),
+        world(),
+        grants.TapLedger(),
+        6.0,
+        rec.call,
+        rec.record,
+        1.0,
+        pauses=pauses,
+    )
+    check(
+        third.allowed and len(rec.calls) == 2,
+        "8. once it ended and rested, the entity goes again",
+    )
 
 
 def main() -> int:

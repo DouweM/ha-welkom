@@ -303,8 +303,9 @@ everything refuses until set. The bridge acts only on lights and input
 booleans, plus locks and covers once *Allow entrances* is on. Scripts, buttons,
 switches, scenes and alarm panels are refused whatever a grant says: any of
 them could open a gate without looking like one. Each tap is sent once with an
-id the main instance accepts once, and after an allowed action the same entity
-rests for 5 seconds, so two quick taps can't toggle a gate back. The answer
+id the main instance accepts once, and the same entity takes no new action while
+one is still running, nor for 5 seconds after it ends, so two taps can't toggle
+a gate back. The answer
 comes within 8 seconds; if the action is still running then, it says "not
 sure it happened", and the action finishes and is recorded with its real
 result (given up after two minutes).
