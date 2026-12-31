@@ -209,11 +209,11 @@ PASSWORD_CASES: list[tuple[str, dict, dict, bool, bool, str | None]] = [
     ),
     (
         "everyone else unchanged",
-        CONFIG,
-        {PERSON: "belem", ROLE: "staff"},
+        {**CONFIG, const.CONF_PERSON_USERS: {"sam": "user-sam"}},
+        {PERSON: "sam", ROLE: "staff"},
         True,
         False,
-        "user-belem",
+        "user-sam",
     ),
     (
         "no person header: the flag can't apply",
@@ -222,6 +222,69 @@ PASSWORD_CASES: list[tuple[str, dict, dict, bool, bool, str | None]] = [
         True,
         True,
         "user-staff",
+    ),
+]
+
+# Fails closed with require_full_role off too (person_trusted True), with
+# role_requires_person off and a default user set: a person id with welkom's
+# people not loaded, or a mapped person welkom doesn't have, gets no account.
+LOOSE = {
+    const.CONF_PERSON_USERS: {"sam": "user-sam"},
+    const.CONF_ROLE_USERS: {"staff": "user-staff"},
+    const.CONF_DEFAULT_USER: "user-default",
+    const.CONF_REQUIRE_FULL_ROLE: False,
+    const.CONF_ROLE_REQUIRES_PERSON: False,
+}
+# name, headers, people_loaded, person_in_people, expected
+PEOPLE_CASES: list[tuple[str, dict, bool, bool, str | None]] = [
+    (
+        "people not loaded, mapped person -> no account",
+        {PERSON: "sam", ROLE: "staff"},
+        False,
+        False,
+        None,
+    ),
+    (
+        "people not loaded, unmapped person -> not role, not default",
+        {PERSON: "kim", ROLE: "staff"},
+        False,
+        False,
+        None,
+    ),
+    (
+        "mapped person missing from welkom -> no account",
+        {PERSON: "sam", ROLE: "staff"},
+        True,
+        False,
+        None,
+    ),
+    (
+        "mapped person welkom has -> their account",
+        {PERSON: "sam", ROLE: "staff"},
+        True,
+        True,
+        "user-sam",
+    ),
+    (
+        "unknown device, people loaded -> unchanged (role)",
+        {PERSON: "192.0.2.7", ROLE: "staff"},
+        True,
+        False,
+        "user-staff",
+    ),
+    (
+        "no person header, people not loaded -> role as before",
+        {ROLE: "staff"},
+        False,
+        False,
+        "user-staff",
+    ),
+    (
+        "no headers, people not loaded -> default as before",
+        {},
+        False,
+        False,
+        "user-default",
     ),
 ]
 
@@ -327,12 +390,28 @@ def main() -> int:
             print(f"      expected {expected!r}")
             failed += 1
 
+    for name, headers, loaded, in_people, expected in PEOPLE_CASES:
+        got = resolve(
+            LOOSE,
+            headers,
+            True,
+            in_people,
+            people_loaded=loaded,
+            person_in_people=in_people,
+        )
+        ok = got == expected
+        print(f"{'PASS' if ok else 'FAIL'}: people: {name} -> {got!r}")
+        if not ok:
+            print(f"      expected {expected!r}")
+            failed += 1
+
     total = (
         len(CASES)
         + len(KNOWN_CASES)
         + len(IDENTITY_CASES)
         + len(TRUST_CASES)
         + len(PASSWORD_CASES)
+        + len(PEOPLE_CASES)
     )
     print(f"\n{total - failed}/{total} passed")
     return 1 if failed else 0

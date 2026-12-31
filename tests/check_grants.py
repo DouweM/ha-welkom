@@ -418,8 +418,22 @@ def main() -> int:
         "password only: no entry asks, or no grants at all",
     )
     check(
-        not grants.password_only([{**AT_THE_DOOR, "sign_in": "welkom"}]),
-        "password only: a bad sign_in grants nothing and asks nothing",
+        grants.password_only([{**AT_THE_DOOR, "sign_in": "pasword"}])
+        and grants.password_only([{**AT_THE_DOOR, "sign_in": None}])
+        and grants.password_only([{"sign_in": "password", "wher": "home"}]),
+        "password only: a typo, an empty value or a broken entry still asks it",
+    )
+    check(
+        not grants.parse([{**AT_THE_DOOR, "sign_in": "pasword"}]),
+        "password only: ... while such an entry still grants nothing",
+    )
+    check(
+        grants.password_only([], "password") and grants.password_only(None, "welkom"),
+        "password only: the old person-level sign_in counts too",
+    )
+    check(
+        not grants.password_only([{"like": "nurse"}], None),
+        "password only: one reached through like doesn't",
     )
 
     print(f"\n{failed} failed" if failed else "\nall passed")

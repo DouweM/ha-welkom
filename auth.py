@@ -30,7 +30,7 @@ from typing import Any, cast
 
 from aiohttp.web import Request, Response
 
-from homeassistant.auth.models import Credentials, UserMeta
+from homeassistant.auth.models import Credentials, RefreshToken, UserMeta
 from homeassistant.auth.providers import (
     AUTH_PROVIDERS,
     AuthFlowResult,
@@ -54,6 +54,7 @@ from .const import (
     AUTH_SCRIPT_VERSION,
     CONF_ALLOW_BYPASS_LOGIN,
     CONF_AUTH_ENABLED,
+    CONF_PERSON_USERS,
     DOMAIN,
     WELKOM_FIELD_HEADERS,
     identity_known,
@@ -69,6 +70,12 @@ DATA_AUTH_CONFIG = "auth_config"
 DATA_AUTH_INJECTED = "auth_injected"
 
 PROVIDER_TYPE = "welkom"
+
+
+def _password_only(person: Any) -> bool:
+    """Whether welkom must never sign this person in; see grants.password_only."""
+    attrs = person.attrs.homeassistant
+    return grants.password_only(attrs.grants, attrs.sign_in)
 
 
 @AUTH_PROVIDERS.register(PROVIDER_TYPE)
@@ -150,18 +157,39 @@ class WelkomAuthProvider(AuthProvider):
         # for, so it is not known here and never reaches the role map.
         person = self._person(person_id) if person_id else None
         person_known = identity_known(request.headers, person is not None)
-        # Someone whose own grants ask for a password sign-in is never signed in
-        # by welkom: they log in with their password (see grants.password_only).
-        password_only = person is not None and grants.password_only(
-            person.attrs.homeassistant.grants
-        )
         return resolve_mapped_user_id(
             self.config,
             request.headers,
             person_trusted,
             person_known,
-            person_password_only=password_only,
+            # Never signed in by welkom: they log in with their password.
+            person_password_only=person is not None and _password_only(person),
+            people_loaded=self._people_loaded(),
+            person_in_people=person is not None,
         )
+
+    @callback
+    def async_validate_refresh_token(
+        self, refresh_token: RefreshToken, remote_ip: str | None = None
+    ) -> None:
+        """Stop renewing a welkom-made session of a password-only person.
+
+        Home Assistant asks the provider a session came in through before every
+        new access token. A welkom session of somebody who must sign in with
+        their password (one from before that was set, or one opened with a
+        copied address) ends here, so revoking it by hand isn't the only guard.
+        While welkom's people aren't loaded this can't tell and lets it be; the
+        bridge refuses such a session either way.
+        """
+        user_id = refresh_token.user.id
+        for person_id, mapped in (self.config.get(CONF_PERSON_USERS) or {}).items():
+            if mapped != user_id:
+                continue
+            person = self._person(person_id)
+            if person is not None and _password_only(person):
+                raise InvalidAuthError(
+                    "this person signs in with their password, not through welkom"
+                )
 
     async def async_login_flow(self, context: dict[str, Any] | None) -> LoginFlow:
         """Return a login flow pre-resolved to the mapped user (if any)."""

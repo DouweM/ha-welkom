@@ -244,6 +244,8 @@ def resolve_mapped_user_id(
     person_trusted: bool = True,
     person_known: bool = True,
     person_password_only: bool = False,
+    people_loaded: bool = True,
+    person_in_people: bool = True,
 ) -> str | None:
     """Resolve welkom identity headers to an HA user id via the config maps.
 
@@ -255,7 +257,10 @@ def resolve_mapped_user_id(
     skips the role map, so only the default user is left. ``person_password_only``
     (one of the person's own grants asks ``sign_in: password``) resolves to no
     account at all, not even the role's, so the login form shows and they sign
-    in with their password. ``headers`` is any
+    in with their password. A person id with ``people_loaded`` False (welkom's
+    people never fetched), or one in the person map that welkom doesn't have
+    (``person_in_people`` False: renamed or removed), also gets no account at
+    all, whatever ``require_full_role`` says. ``headers`` is any
     mapping with ``.get`` (e.g. an aiohttp request's headers). Kept here, free
     of Home Assistant imports, so it can be unit-tested in isolation.
     """
@@ -263,6 +268,13 @@ def resolve_mapped_user_id(
     if person and person_password_only:
         # Their grants want their own account signed in with its password, and
         # a MAC is easy to copy: welkom signs them in nowhere by itself.
+        return None
+    if person and not people_loaded:
+        # Nobody can be judged without welkom's people: no account, not the
+        # role's and not the default (see person_trust for why).
+        return None
+    if person and not person_in_people and person in config.get(CONF_PERSON_USERS, {}):
+        # A stale map entry must not hand over the account it names.
         return None
     if person and person_trusted:
         user_id = config.get(CONF_PERSON_USERS, {}).get(person)

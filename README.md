@@ -294,8 +294,8 @@ grants:
 
 A grant entry can add `sign_in: password`: it then applies only to the person's
 own account, signed in with its password; any other value, an empty one too,
-makes the entry grant nothing, and welkom stops signing that person in by
-itself (see *Password-only people* below). `like` stands alone in its entry. The main
+makes the entry grant nothing. Either way welkom stops signing that person in
+by itself (see *Password-only people* below). `like` stands alone in its entry. The main
 instance's bridge user must be read-only: the action runs without a user, and
 welkom's people and roles more than five minutes old are refused. A button on the shared instance
 uses `tap_action: {action: fire-dom-event, welkom_act: {entity_id, service}}`
@@ -325,19 +325,29 @@ instance has, and make any that act (open, unlock, approve a visitor) check who
 called. Home Assistant's user screen can't make a user read-only, and saving a
 user there may reset it: set the group with the websocket command
 `config/auth/update` (`group_ids: ["system-read-only"]`) and read it back with
-`config/auth/list` after every change. If welkom's entities on the main
-instance are switched off, its people and roles stop refreshing, and the bridge
-refuses everything after five minutes.
+`config/auth/list` after every change. If welkom's people and roles can't be
+fetched for five minutes, the bridge refuses everything.
 
 `see` isn't enforced by the bridge, and `where` and `sign_in` next to it don't
 count yet: leave *Apply grants as permission groups* off until they do.
 
-**Password-only people.** When any of a person's own grants asks
-`sign_in: password`, welkom's sign-in skips that person altogether: not their
-own account, not their role's. Home Assistant's login form shows instead, and
-they sign in once with the password of their own account (*Home Assistant
-Local*, which must stay enabled next to welkom's). Keep them in the person map:
-that is how the bridge knows the account is theirs. A copied MAC then gets
-nobody in, and a session welkom made before the change keeps its credential
-kind, so the bridge refuses it until they sign in with the password: revoke
-their old sessions when you set this up.
+**Password-only people.** When any of a person's own grant entries has a
+`sign_in` key (whatever its value, so a typo can't undo it), or their entry
+still has the old person-level `sign_in`, welkom's sign-in skips that person
+altogether: not their own account, not their role's. Put it on the person's
+own entry: one inherited through `like` doesn't count, so that person is still
+signed in automatically and the grant never works for them.
+
+Home Assistant's login form shows instead: first *Welcome home!* with a *Next*
+button that only shows the same page again, and below it *Or log in with*,
+**Home Assistant Local**, which gives the password form. They sign in once per
+browser or app with the password of their own account, so *Home Assistant
+Local* must stay enabled next to welkom's. Keep them in the person map: that is
+how the bridge knows the account is theirs. A copied MAC then gets nobody in.
+Sessions welkom made for them earlier are no longer renewed, and the bridge
+refuses them anyway; revoke them when you set this up all the same.
+
+A request carrying a person id gets no account at all, and so the login form,
+when welkom's people can't be loaded or when that person is in the person map
+but not in welkom (renamed or removed), whatever *Require the full role* says.
+Welkom's people keep refreshing with its entities switched off.
