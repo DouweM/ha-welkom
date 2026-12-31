@@ -345,7 +345,11 @@ browser or app with the password of their own account, so *Home Assistant
 Local* must stay enabled next to welkom's. Keep them in the person map: that is
 how the bridge knows the account is theirs. A copied MAC then gets nobody in.
 Sessions welkom made for them earlier are no longer renewed, and the bridge
-refuses them anyway; revoke them when you set this up all the same.
+refuses them anyway; revoke them when you set this up all the same: if
+`sign_in: password` is taken away again, the automatic sign-in comes back at the
+next poll, and so do old sessions that weren't revoked. Give such a person an
+account of their own: welkom signs nobody into it by itself, so a role or
+another person mapped to the same account gets the login form too.
 
 A request carrying a person id gets no account at all, and so the login form,
 when welkom's people can't be loaded or when that person is in the person map

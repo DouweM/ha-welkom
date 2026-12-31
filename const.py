@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -236,6 +236,27 @@ def identity_known(headers: Mapping[str, str], person_in_people: bool) -> bool:
         return person_in_people
     known = (headers.get(WELKOM_FIELD_HEADERS["known"]) or "").strip()
     return known.lower() == "true"
+
+
+def password_only_account(
+    config: Mapping[str, Any],
+    user_id: str | None,
+    password_only: Callable[[str], bool],
+) -> bool:
+    """Whether ``user_id`` is, per the person map, the account of a person who
+    must sign in with their password (``password_only(person_id)``). Welkom
+    then signs nobody into it by itself, nor keeps such a session going: a
+    role or another person sharing that account would only be sent round in a
+    loop, as Home Assistant refuses every session welkom makes for it. Kept
+    here, free of Home Assistant imports, so it can be unit-tested in
+    isolation.
+    """
+    if not user_id:
+        return False
+    return any(
+        mapped == user_id and password_only(person_id)
+        for person_id, mapped in (config.get(CONF_PERSON_USERS) or {}).items()
+    )
 
 
 def resolve_mapped_user_id(

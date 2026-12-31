@@ -225,6 +225,22 @@ PASSWORD_CASES: list[tuple[str, dict, dict, bool, bool, str | None]] = [
     ),
 ]
 
+# A password-only person's account, shared with a role or another person:
+# welkom must sign nobody into it, or Home Assistant refuses the session it
+# makes on every refresh and the browser goes round in a loop.
+SHARED = {
+    const.CONF_PERSON_USERS: {"sam": "user-shared", "kim": "user-kim"},
+    const.CONF_ROLE_USERS: {"staff": "user-shared"},
+}
+PASSWORD_ONLY = {"sam"}
+# name, user_id, expected
+SHARED_CASES: list[tuple[str, str | None, bool]] = [
+    ("role account that is also a password-only person's", "user-shared", True),
+    ("another person's own account", "user-kim", False),
+    ("no account resolved", None, False),
+    ("an account nobody is mapped to", "user-other", False),
+]
+
 # Fails closed with require_full_role off too (person_trusted True), with
 # role_requires_person off and a default user set: a person id with welkom's
 # people not loaded, or a mapped person welkom doesn't have, gets no account.
@@ -405,6 +421,25 @@ def main() -> int:
             print(f"      expected {expected!r}")
             failed += 1
 
+    # The role account resolves as before; the provider then drops it.
+    staff = resolve(SHARED, {PERSON: "kim-ip", ROLE: "staff"}, True, True)
+    for name, user_id, expected in SHARED_CASES:
+        got = const.password_only_account(
+            SHARED, user_id, lambda person: person in PASSWORD_ONLY
+        )
+        ok = got is expected
+        print(f"{'PASS' if ok else 'FAIL'}: shared: {name} -> {got!r}")
+        if not ok:
+            print(f"      expected {expected!r}")
+            failed += 1
+    ok = staff == "user-shared" and const.password_only_account(
+        SHARED, staff, lambda person: person in PASSWORD_ONLY
+    )
+    print(
+        f"{'PASS' if ok else 'FAIL'}: shared: a staff member resolves to it, then gets none"
+    )
+    failed += not ok
+
     total = (
         len(CASES)
         + len(KNOWN_CASES)
@@ -412,6 +447,8 @@ def main() -> int:
         + len(TRUST_CASES)
         + len(PASSWORD_CASES)
         + len(PEOPLE_CASES)
+        + len(SHARED_CASES)
+        + 1
     )
     print(f"\n{total - failed}/{total} passed")
     return 1 if failed else 0

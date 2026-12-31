@@ -54,10 +54,10 @@ from .const import (
     AUTH_SCRIPT_VERSION,
     CONF_ALLOW_BYPASS_LOGIN,
     CONF_AUTH_ENABLED,
-    CONF_PERSON_USERS,
     DOMAIN,
     WELKOM_FIELD_HEADERS,
     identity_known,
+    password_only_account,
     person_trust,
     resolve_mapped_user_id,
 )
@@ -157,7 +157,7 @@ class WelkomAuthProvider(AuthProvider):
         # for, so it is not known here and never reaches the role map.
         person = self._person(person_id) if person_id else None
         person_known = identity_known(request.headers, person is not None)
-        return resolve_mapped_user_id(
+        user_id = resolve_mapped_user_id(
             self.config,
             request.headers,
             person_trusted,
@@ -167,6 +167,21 @@ class WelkomAuthProvider(AuthProvider):
             people_loaded=self._people_loaded(),
             person_in_people=person is not None,
         )
+        # A role or another person sharing that account: the session would be
+        # refused on every refresh (see async_validate_refresh_token), a loop.
+        if self._password_only_account(user_id):
+            return None
+        return user_id
+
+    def _password_only_account(self, user_id: str | None) -> bool:
+        """Whether the account belongs to a person who signs in with their
+        password; see const.password_only_account."""
+
+        def check(person_id: str) -> bool:
+            person = self._person(person_id)
+            return person is not None and _password_only(person)
+
+        return password_only_account(self.config, user_id, check)
 
     @callback
     def async_validate_refresh_token(
@@ -181,15 +196,10 @@ class WelkomAuthProvider(AuthProvider):
         While welkom's people aren't loaded this can't tell and lets it be; the
         bridge refuses such a session either way.
         """
-        user_id = refresh_token.user.id
-        for person_id, mapped in (self.config.get(CONF_PERSON_USERS) or {}).items():
-            if mapped != user_id:
-                continue
-            person = self._person(person_id)
-            if person is not None and _password_only(person):
-                raise InvalidAuthError(
-                    "this person signs in with their password, not through welkom"
-                )
+        if self._password_only_account(refresh_token.user.id):
+            raise InvalidAuthError(
+                "this account signs in with its password, not through welkom"
+            )
 
     async def async_login_flow(self, context: dict[str, Any] | None) -> LoginFlow:
         """Return a login flow pre-resolved to the mapped user (if any)."""
