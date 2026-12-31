@@ -172,6 +172,22 @@ def parse(raw: Any) -> list[Grant]:
     return [grant for grant in map(parse_one, entries) if grant is not None]
 
 
+def password_only(raw: Any, person_sign_in: Any = None) -> bool:
+    """Whether welkom must sign this person in nowhere by itself: not into their
+    own account, which the bridge still knows them by, and not into their
+    role's. True when any of the person's own grant entries has a `sign_in`
+    key, whatever its value and whether or not the entry parses: a typo must
+    not bring the automatic sign-in back. The old person-level `sign_in`
+    (`person_sign_in`) counts too. A role's entries reached through `like`
+    never do."""
+    if person_sign_in is not None:
+        return True
+    if not isinstance(raw, list):
+        return False
+    entries: list[Any] = list(raw)
+    return any(isinstance(entry, dict) and "sign_in" in entry for entry in entries)
+
+
 def expand(
     grants: Iterable[Grant], role_grants: Mapping[str, Sequence[Grant]]
 ) -> list[Grant]:

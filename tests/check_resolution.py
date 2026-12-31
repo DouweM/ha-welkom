@@ -179,6 +179,131 @@ IDENTITY_CASES: list[tuple[str, dict, bool, bool]] = [
     ("no headers at all", {}, False, False),
 ]
 
+# A person whose own grants ask for a password sign-in: never signed in by
+# welkom, not into their own account and not into the role's.
+# name, config, headers, person_trusted, password_only, expected
+PASSWORD_CASES: list[tuple[str, dict, dict, bool, bool, str | None]] = [
+    (
+        "password-only person, mapped -> no account",
+        {**CONFIG, const.CONF_PERSON_USERS: {"handyman": "user-handyman"}},
+        {PERSON: "handyman", ROLE: "staff"},
+        True,
+        True,
+        None,
+    ),
+    (
+        "password-only person, network downgraded -> not the role's either",
+        {**CONFIG, const.CONF_PERSON_USERS: {"handyman": "user-handyman"}},
+        {PERSON: "handyman", ROLE: "visitor"},
+        False,
+        True,
+        None,
+    ),
+    (
+        "password-only person, unmapped -> no account, not the default",
+        CONFIG,
+        {PERSON: "handyman", ROLE: "staff"},
+        True,
+        True,
+        None,
+    ),
+    (
+        "everyone else unchanged",
+        {**CONFIG, const.CONF_PERSON_USERS: {"sam": "user-sam"}},
+        {PERSON: "sam", ROLE: "staff"},
+        True,
+        False,
+        "user-sam",
+    ),
+    (
+        "no person header: the flag can't apply",
+        CONFIG,
+        {ROLE: "staff"},
+        True,
+        True,
+        "user-staff",
+    ),
+]
+
+# A password-only person's account, shared with a role or another person:
+# welkom must sign nobody into it, or Home Assistant refuses the session it
+# makes on every refresh and the browser goes round in a loop.
+SHARED = {
+    const.CONF_PERSON_USERS: {"sam": "user-shared", "kim": "user-kim"},
+    const.CONF_ROLE_USERS: {"staff": "user-shared"},
+}
+PASSWORD_ONLY = {"sam"}
+# name, user_id, expected
+SHARED_CASES: list[tuple[str, str | None, bool]] = [
+    ("role account that is also a password-only person's", "user-shared", True),
+    ("another person's own account", "user-kim", False),
+    ("no account resolved", None, False),
+    ("an account nobody is mapped to", "user-other", False),
+]
+
+# Fails closed with require_full_role off too (person_trusted True), with
+# role_requires_person off and a default user set: a person id with welkom's
+# people not loaded, or a mapped person welkom doesn't have, gets no account.
+LOOSE = {
+    const.CONF_PERSON_USERS: {"sam": "user-sam"},
+    const.CONF_ROLE_USERS: {"staff": "user-staff"},
+    const.CONF_DEFAULT_USER: "user-default",
+    const.CONF_REQUIRE_FULL_ROLE: False,
+    const.CONF_ROLE_REQUIRES_PERSON: False,
+}
+# name, headers, people_loaded, person_in_people, expected
+PEOPLE_CASES: list[tuple[str, dict, bool, bool, str | None]] = [
+    (
+        "people not loaded, mapped person -> no account",
+        {PERSON: "sam", ROLE: "staff"},
+        False,
+        False,
+        None,
+    ),
+    (
+        "people not loaded, unmapped person -> not role, not default",
+        {PERSON: "kim", ROLE: "staff"},
+        False,
+        False,
+        None,
+    ),
+    (
+        "mapped person missing from welkom -> no account",
+        {PERSON: "sam", ROLE: "staff"},
+        True,
+        False,
+        None,
+    ),
+    (
+        "mapped person welkom has -> their account",
+        {PERSON: "sam", ROLE: "staff"},
+        True,
+        True,
+        "user-sam",
+    ),
+    (
+        "unknown device, people loaded -> unchanged (role)",
+        {PERSON: "192.0.2.7", ROLE: "staff"},
+        True,
+        False,
+        "user-staff",
+    ),
+    (
+        "no person header, people not loaded -> role as before",
+        {ROLE: "staff"},
+        False,
+        False,
+        "user-staff",
+    ),
+    (
+        "no headers, people not loaded -> default as before",
+        {},
+        False,
+        False,
+        "user-default",
+    ),
+]
+
 FULL_ROLE = {const.CONF_REQUIRE_FULL_ROLE: True}
 
 # name, config, headers, assigned_role, people_known, expected
@@ -271,7 +396,60 @@ def main() -> int:
             print(f"      expected {expected!r}")
             failed += 1
 
-    total = len(CASES) + len(KNOWN_CASES) + len(IDENTITY_CASES) + len(TRUST_CASES)
+    for name, config, headers, trusted, password_only, expected in PASSWORD_CASES:
+        got = resolve(
+            config, headers, trusted, True, person_password_only=password_only
+        )
+        ok = got == expected
+        print(f"{'PASS' if ok else 'FAIL'}: password: {name} -> {got!r}")
+        if not ok:
+            print(f"      expected {expected!r}")
+            failed += 1
+
+    for name, headers, loaded, in_people, expected in PEOPLE_CASES:
+        got = resolve(
+            LOOSE,
+            headers,
+            True,
+            in_people,
+            people_loaded=loaded,
+            person_in_people=in_people,
+        )
+        ok = got == expected
+        print(f"{'PASS' if ok else 'FAIL'}: people: {name} -> {got!r}")
+        if not ok:
+            print(f"      expected {expected!r}")
+            failed += 1
+
+    # The role account resolves as before; the provider then drops it.
+    staff = resolve(SHARED, {PERSON: "kim-ip", ROLE: "staff"}, True, True)
+    for name, user_id, expected in SHARED_CASES:
+        got = const.password_only_account(
+            SHARED, user_id, lambda person: person in PASSWORD_ONLY
+        )
+        ok = got is expected
+        print(f"{'PASS' if ok else 'FAIL'}: shared: {name} -> {got!r}")
+        if not ok:
+            print(f"      expected {expected!r}")
+            failed += 1
+    ok = staff == "user-shared" and const.password_only_account(
+        SHARED, staff, lambda person: person in PASSWORD_ONLY
+    )
+    print(
+        f"{'PASS' if ok else 'FAIL'}: shared: a staff member resolves to it, then gets none"
+    )
+    failed += not ok
+
+    total = (
+        len(CASES)
+        + len(KNOWN_CASES)
+        + len(IDENTITY_CASES)
+        + len(TRUST_CASES)
+        + len(PASSWORD_CASES)
+        + len(PEOPLE_CASES)
+        + len(SHARED_CASES)
+        + 1
+    )
     print(f"\n{total - failed}/{total} passed")
     return 1 if failed else 0
 

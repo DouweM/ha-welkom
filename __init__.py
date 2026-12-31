@@ -318,6 +318,12 @@ async def async_setup_entry(
         config_entry.async_create_background_task(
             hass, follow_changes(coordinator), f"{DOMAIN} change stream"
         )
+    else:
+        # With no entities nothing listens to the coordinator, and one with no
+        # listeners stops polling: welkom's people would be read only at load,
+        # so a person's new grants (a `sign_in: password`, say) wouldn't reach
+        # the sign-in until a reload. Keep it refreshing.
+        config_entry.async_on_unload(coordinator.async_add_listener(lambda: None))
 
     await _async_setup_auth(hass, config_entry)
     config_entry.async_on_unload(

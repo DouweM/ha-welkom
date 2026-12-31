@@ -401,6 +401,41 @@ def main() -> int:
         "policy: read all but cameras, cameras only as granted, control nothing",
     )
 
+    check(
+        grants.password_only([{"see": [DOOR_CAM], "sign_in": "password"}]),
+        "password only: an entry asking for it",
+    )
+    check(
+        grants.password_only(
+            [{"like": "nurse"}, {**AT_THE_DOOR, "sign_in": "password"}]
+        ),
+        "password only: any one of the person's entries is enough",
+    )
+    check(
+        not grants.password_only([{"like": "nurse"}])
+        and not grants.password_only(None)
+        and not grants.password_only([]),
+        "password only: no entry asks, or no grants at all",
+    )
+    check(
+        grants.password_only([{**AT_THE_DOOR, "sign_in": "pasword"}])
+        and grants.password_only([{**AT_THE_DOOR, "sign_in": None}])
+        and grants.password_only([{"sign_in": "password", "wher": "home"}]),
+        "password only: a typo, an empty value or a broken entry still asks it",
+    )
+    check(
+        not grants.parse([{**AT_THE_DOOR, "sign_in": "pasword"}]),
+        "password only: ... while such an entry still grants nothing",
+    )
+    check(
+        grants.password_only([], "password") and grants.password_only(None, "welkom"),
+        "password only: the old person-level sign_in counts too",
+    )
+    check(
+        not grants.password_only([{"like": "nurse"}], None),
+        "password only: one reached through like doesn't",
+    )
+
     print(f"\n{failed} failed" if failed else "\nall passed")
     return 1 if failed else 0
 

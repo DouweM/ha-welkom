@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -238,11 +238,35 @@ def identity_known(headers: Mapping[str, str], person_in_people: bool) -> bool:
     return known.lower() == "true"
 
 
+def password_only_account(
+    config: Mapping[str, Any],
+    user_id: str | None,
+    password_only: Callable[[str], bool],
+) -> bool:
+    """Whether ``user_id`` is, per the person map, the account of a person who
+    must sign in with their password (``password_only(person_id)``). Welkom
+    then signs nobody into it by itself, nor keeps such a session going: a
+    role or another person sharing that account would only be sent round in a
+    loop, as Home Assistant refuses every session welkom makes for it. Kept
+    here, free of Home Assistant imports, so it can be unit-tested in
+    isolation.
+    """
+    if not user_id:
+        return False
+    return any(
+        mapped == user_id and password_only(person_id)
+        for person_id, mapped in (config.get(CONF_PERSON_USERS) or {}).items()
+    )
+
+
 def resolve_mapped_user_id(
     config: Mapping[str, Any],
     headers: Mapping[str, str],
     person_trusted: bool = True,
     person_known: bool = True,
+    person_password_only: bool = False,
+    people_loaded: bool = True,
+    person_in_people: bool = True,
 ) -> str | None:
     """Resolve welkom identity headers to an HA user id via the config maps.
 
@@ -251,11 +275,28 @@ def resolve_mapped_user_id(
     assigned role, so their identity isn't trusted here) the person map is
     skipped and resolution starts at the role. ``person_known`` gates the role
     step when ``role_requires_person`` is set: False (see ``identity_known``)
-    skips the role map, so only the default user is left. ``headers`` is any
+    skips the role map, so only the default user is left. ``person_password_only``
+    (one of the person's own grants asks ``sign_in: password``) resolves to no
+    account at all, not even the role's, so the login form shows and they sign
+    in with their password. A person id with ``people_loaded`` False (welkom's
+    people never fetched), or one in the person map that welkom doesn't have
+    (``person_in_people`` False: renamed or removed), also gets no account at
+    all, whatever ``require_full_role`` says. ``headers`` is any
     mapping with ``.get`` (e.g. an aiohttp request's headers). Kept here, free
     of Home Assistant imports, so it can be unit-tested in isolation.
     """
     person = (headers.get(WELKOM_FIELD_HEADERS["person"]) or "").strip()
+    if person and person_password_only:
+        # Their grants want their own account signed in with its password, and
+        # a MAC is easy to copy: welkom signs them in nowhere by itself.
+        return None
+    if person and not people_loaded:
+        # Nobody can be judged without welkom's people: no account, not the
+        # role's and not the default (see person_trust for why).
+        return None
+    if person and not person_in_people and person in config.get(CONF_PERSON_USERS, {}):
+        # A stale map entry must not hand over the account it names.
+        return None
     if person and person_trusted:
         user_id = config.get(CONF_PERSON_USERS, {}).get(person)
         if user_id:
