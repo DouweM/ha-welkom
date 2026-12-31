@@ -243,6 +243,7 @@ def resolve_mapped_user_id(
     headers: Mapping[str, str],
     person_trusted: bool = True,
     person_known: bool = True,
+    person_password_only: bool = False,
 ) -> str | None:
     """Resolve welkom identity headers to an HA user id via the config maps.
 
@@ -251,11 +252,18 @@ def resolve_mapped_user_id(
     assigned role, so their identity isn't trusted here) the person map is
     skipped and resolution starts at the role. ``person_known`` gates the role
     step when ``role_requires_person`` is set: False (see ``identity_known``)
-    skips the role map, so only the default user is left. ``headers`` is any
+    skips the role map, so only the default user is left. ``person_password_only``
+    (one of the person's own grants asks ``sign_in: password``) resolves to no
+    account at all, not even the role's, so the login form shows and they sign
+    in with their password. ``headers`` is any
     mapping with ``.get`` (e.g. an aiohttp request's headers). Kept here, free
     of Home Assistant imports, so it can be unit-tested in isolation.
     """
     person = (headers.get(WELKOM_FIELD_HEADERS["person"]) or "").strip()
+    if person and person_password_only:
+        # Their grants want their own account signed in with its password, and
+        # a MAC is easy to copy: welkom signs them in nowhere by itself.
+        return None
     if person and person_trusted:
         user_id = config.get(CONF_PERSON_USERS, {}).get(person)
         if user_id:

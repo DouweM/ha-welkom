@@ -172,6 +172,14 @@ def parse(raw: Any) -> list[Grant]:
     return [grant for grant in map(parse_one, entries) if grant is not None]
 
 
+def password_only(raw: Any) -> bool:
+    """Whether any of a person's own grants asks `sign_in: password`. Welkom
+    then signs that person in nowhere by itself: not into their own account,
+    which the bridge still knows them by, and not into their role's. Only the
+    person's own entries count, never a role's reached through `like`."""
+    return any(grant.sign_in == "password" for grant in parse(raw))
+
+
 def expand(
     grants: Iterable[Grant], role_grants: Mapping[str, Sequence[Grant]]
 ) -> list[Grant]:

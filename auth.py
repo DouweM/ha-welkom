@@ -48,6 +48,7 @@ from homeassistant.components.auth.login_flow import LoginFlowIndexView
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 
+from . import grants
 from .const import (
     AUTH_SCRIPT_URL,
     AUTH_SCRIPT_VERSION,
@@ -147,11 +148,19 @@ class WelkomAuthProvider(AuthProvider):
 
         # An unknown device's person id is its IP, which welkom has no person
         # for, so it is not known here and never reaches the role map.
-        person_known = identity_known(
-            request.headers, bool(person_id) and self._person(person_id) is not None
+        person = self._person(person_id) if person_id else None
+        person_known = identity_known(request.headers, person is not None)
+        # Someone whose own grants ask for a password sign-in is never signed in
+        # by welkom: they log in with their password (see grants.password_only).
+        password_only = person is not None and grants.password_only(
+            person.attrs.homeassistant.grants
         )
         return resolve_mapped_user_id(
-            self.config, request.headers, person_trusted, person_known
+            self.config,
+            request.headers,
+            person_trusted,
+            person_known,
+            person_password_only=password_only,
         )
 
     async def async_login_flow(self, context: dict[str, Any] | None) -> LoginFlow:

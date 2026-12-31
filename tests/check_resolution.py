@@ -179,6 +179,52 @@ IDENTITY_CASES: list[tuple[str, dict, bool, bool]] = [
     ("no headers at all", {}, False, False),
 ]
 
+# A person whose own grants ask for a password sign-in: never signed in by
+# welkom, not into their own account and not into the role's.
+# name, config, headers, person_trusted, password_only, expected
+PASSWORD_CASES: list[tuple[str, dict, dict, bool, bool, str | None]] = [
+    (
+        "password-only person, mapped -> no account",
+        {**CONFIG, const.CONF_PERSON_USERS: {"handyman": "user-handyman"}},
+        {PERSON: "handyman", ROLE: "staff"},
+        True,
+        True,
+        None,
+    ),
+    (
+        "password-only person, network downgraded -> not the role's either",
+        {**CONFIG, const.CONF_PERSON_USERS: {"handyman": "user-handyman"}},
+        {PERSON: "handyman", ROLE: "visitor"},
+        False,
+        True,
+        None,
+    ),
+    (
+        "password-only person, unmapped -> no account, not the default",
+        CONFIG,
+        {PERSON: "handyman", ROLE: "staff"},
+        True,
+        True,
+        None,
+    ),
+    (
+        "everyone else unchanged",
+        CONFIG,
+        {PERSON: "belem", ROLE: "staff"},
+        True,
+        False,
+        "user-belem",
+    ),
+    (
+        "no person header: the flag can't apply",
+        CONFIG,
+        {ROLE: "staff"},
+        True,
+        True,
+        "user-staff",
+    ),
+]
+
 FULL_ROLE = {const.CONF_REQUIRE_FULL_ROLE: True}
 
 # name, config, headers, assigned_role, people_known, expected
@@ -271,7 +317,23 @@ def main() -> int:
             print(f"      expected {expected!r}")
             failed += 1
 
-    total = len(CASES) + len(KNOWN_CASES) + len(IDENTITY_CASES) + len(TRUST_CASES)
+    for name, config, headers, trusted, password_only, expected in PASSWORD_CASES:
+        got = resolve(
+            config, headers, trusted, True, person_password_only=password_only
+        )
+        ok = got == expected
+        print(f"{'PASS' if ok else 'FAIL'}: password: {name} -> {got!r}")
+        if not ok:
+            print(f"      expected {expected!r}")
+            failed += 1
+
+    total = (
+        len(CASES)
+        + len(KNOWN_CASES)
+        + len(IDENTITY_CASES)
+        + len(TRUST_CASES)
+        + len(PASSWORD_CASES)
+    )
     print(f"\n{total - failed}/{total} passed")
     return 1 if failed else 0
 

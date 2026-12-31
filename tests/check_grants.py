@@ -401,6 +401,27 @@ def main() -> int:
         "policy: read all but cameras, cameras only as granted, control nothing",
     )
 
+    check(
+        grants.password_only([{"see": [DOOR_CAM], "sign_in": "password"}]),
+        "password only: an entry asking for it",
+    )
+    check(
+        grants.password_only(
+            [{"like": "nurse"}, {**AT_THE_DOOR, "sign_in": "password"}]
+        ),
+        "password only: any one of the person's entries is enough",
+    )
+    check(
+        not grants.password_only([{"like": "nurse"}])
+        and not grants.password_only(None)
+        and not grants.password_only([]),
+        "password only: no entry asks, or no grants at all",
+    )
+    check(
+        not grants.password_only([{**AT_THE_DOOR, "sign_in": "welkom"}]),
+        "password only: a bad sign_in grants nothing and asks nothing",
+    )
+
     print(f"\n{failed} failed" if failed else "\nall passed")
     return 1 if failed else 0
 

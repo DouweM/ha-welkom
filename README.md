@@ -294,7 +294,8 @@ grants:
 
 A grant entry can add `sign_in: password`: it then applies only to the person's
 own account, signed in with its password; any other value, an empty one too,
-makes the entry grant nothing. `like` stands alone in its entry. The main
+makes the entry grant nothing, and welkom stops signing that person in by
+itself (see *Password-only people* below). `like` stands alone in its entry. The main
 instance's bridge user must be read-only: the action runs without a user, and
 welkom's people and roles more than five minutes old are refused. A button on the shared instance
 uses `tap_action: {action: fire-dom-event, welkom_act: {entity_id, service}}`
@@ -330,3 +331,13 @@ refuses everything after five minutes.
 
 `see` isn't enforced by the bridge, and `where` and `sign_in` next to it don't
 count yet: leave *Apply grants as permission groups* off until they do.
+
+**Password-only people.** When any of a person's own grants asks
+`sign_in: password`, welkom's sign-in skips that person altogether: not their
+own account, not their role's. Home Assistant's login form shows instead, and
+they sign in once with the password of their own account (*Home Assistant
+Local*, which must stay enabled next to welkom's). Keep them in the person map:
+that is how the bridge knows the account is theirs. A copied MAC then gets
+nobody in, and a session welkom made before the change keeps its credential
+kind, so the bridge refuses it until they sign in with the password: revoke
+their old sessions when you set this up.
