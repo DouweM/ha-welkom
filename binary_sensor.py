@@ -91,7 +91,6 @@ class WelkomPresenceSensorDescription(BinarySensorEntityDescription):
         return DeviceInfo(
             name=self.device_name,
             identifiers={(DOMAIN, self.device_id)},
-            via_device=(DOMAIN, self.client.unique_id),
         )
 
 
