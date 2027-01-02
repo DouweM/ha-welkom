@@ -71,6 +71,8 @@ unless its entrances option is on, whatever a grant says."""
 
 NOT_BRIDGED = "the bridge doesn't act on this kind of entity"
 
+UNAVAILABLE = "that device is unavailable on the main instance, so nothing was done"
+
 PAUSE = 5.0
 """Seconds an entity rests after an allowed action ends before the bridge takes
 another on it; while one runs it takes none at all. Two taps on a gate that
@@ -545,6 +547,7 @@ async def handle(
     record: Callable[[Mapping[str, Any], Decision], None],
     seconds: float = CALL_TIMEOUT,
     pauses: Pauses | None = None,
+    available: Callable[[str], bool] | None = None,
 ) -> Decision:
     """The main instance's side of the bridge: decide on a body from the shared
     instance, do it if allowed, and record it either way. With `pauses`, an
@@ -575,6 +578,9 @@ async def handle(
         decision = _refuse("welkom's people and roles aren't loaded or are out of date")
     else:
         decision = decide(world, actor, entity_id, service)
+    # Before the pause is taken: a refused tap must not hold the entity up.
+    if decision.allowed and available is not None and not available(entity_id):
+        decision = _refuse(UNAVAILABLE)
     if decision.allowed and pauses is not None and not pauses.take(entity_id, now):
         decision = _refuse(
             "still running or just done: wait a few seconds before tapping again"

@@ -355,6 +355,43 @@ async def checks(check: Any) -> None:
         "8. once it ended and rested, the entity goes again",
     )
 
+    # An unavailable target: refused with the reason, nothing called, still
+    # recorded, and no pause taken.
+    rec, pauses = Recorder(), grants.Pauses(clock=lambda: 0.0)
+    gone = await grants.handle(
+        body(tap="tap-0006-ffff"),
+        world(),
+        grants.TapLedger(),
+        0.0,
+        rec.call,
+        rec.record,
+        1.0,
+        pauses=pauses,
+        available=lambda entity_id: False,
+    )
+    check(
+        not gone.allowed
+        and gone.reason == grants.UNAVAILABLE
+        and not rec.calls
+        and len(rec.records) == 1,
+        "unavailable: refused with the reason, nothing done, recorded",
+    )
+    back = await grants.handle(
+        body(tap="tap-0007-aaaa"),
+        world(),
+        grants.TapLedger(),
+        0.0,
+        rec.call,
+        rec.record,
+        1.0,
+        pauses=pauses,
+        available=lambda entity_id: True,
+    )
+    check(
+        back.allowed and len(rec.calls) == 1,
+        "unavailable: the refusal took no pause; once back, it acts",
+    )
+
 
 def main() -> int:
     failed = 0
