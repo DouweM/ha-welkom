@@ -309,7 +309,9 @@ one is still running, nor for 5 seconds after it ends, so two taps can't toggle
 a gate back. The answer
 comes within 8 seconds; if the action is still running then, it says "not
 sure it happened", and the action finishes and is recorded with its real
-result (given up after two minutes).
+result (given up after two minutes). An entity the main instance has as
+unavailable, or doesn't have, is refused with that reason before anything runs,
+so nobody is told "done" for a device that didn't answer.
 
 What it does **not** protect against: the main instance believes what the
 shared instance says about who asked, so whoever controls the shared instance

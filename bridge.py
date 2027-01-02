@@ -294,6 +294,11 @@ class WelkomBridgeView(HomeAssistantView):
             call,
             record,
             pauses=self.pauses,
+            # A call on an unavailable entity "succeeds" without doing anything.
+            available=lambda entity_id: (
+                (state := hass.states.get(entity_id)) is not None
+                and state.state != "unavailable"
+            ),
         )
         if decision.unsure:
             return _refused(decision.reason, HTTPStatus.GATEWAY_TIMEOUT)
